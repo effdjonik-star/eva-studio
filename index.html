@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Студия Евы</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  :root {
+    --bg: var(--tg-theme-bg-color, #fff);
+    --bg2: var(--tg-theme-secondary-bg-color, #f2f2f5);
+    --text: var(--tg-theme-text-color, #111);
+    --hint: var(--tg-theme-hint-color, #8a8a8e);
+    --accent: var(--tg-theme-button-color, #c0566f);
+    --accent-text: var(--tg-theme-button-text-color, #fff);
+    --card: var(--tg-theme-section-bg-color, #fff);
+    --sep: color-mix(in srgb, var(--hint) 25%, transparent);
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin: 0; background: var(--bg2); color: var(--text);
+         font: 15px/1.4 -apple-system, system-ui, "Segoe UI", Roboto, sans-serif; }
+  header { padding: 16px 16px 8px; }
+  header h1 { margin: 0; font-size: 20px; }
+  header p { margin: 2px 0 0; color: var(--hint); font-size: 13px; }
+  nav { display: flex; gap: 6px; padding: 8px 16px; overflow-x: auto; position: sticky; top: 0;
+        background: var(--bg2); z-index: 2; scrollbar-width: none; }
+  nav button { flex: none; border: 0; border-radius: 999px; padding: 8px 14px; font: inherit;
+               background: var(--card); color: var(--text); }
+  nav button.on { background: var(--accent); color: var(--accent-text); }
+  section { display: none; padding: 8px 16px 120px; }
+  section.on { display: block; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--hint);
+       margin: 16px 4px 8px; font-weight: 600; }
+  .seg { display: flex; background: var(--card); border-radius: 12px; padding: 3px; }
+  .seg button { flex: 1; border: 0; background: none; padding: 8px; border-radius: 9px; font: inherit; color: var(--text); }
+  .seg button.on { background: var(--accent); color: var(--accent-text); }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .chip { border: 1.5px solid transparent; background: var(--card); border-radius: 14px; padding: 12px;
+          text-align: left; font: inherit; color: var(--text); min-height: 56px; }
+  .chip.on { border-color: var(--accent); }
+  .chip small { display: block; color: var(--hint); font-size: 12px; margin-top: 2px; }
+  textarea, input { width: 100%; border: 0; border-radius: 12px; padding: 12px; font: inherit;
+                    background: var(--card); color: var(--text); resize: vertical; }
+  textarea { min-height: 96px; }
+  .note { color: var(--hint); font-size: 13px; margin: 8px 4px; }
+  .count { text-align: right; color: var(--hint); font-size: 12px; margin: 4px 4px 0; }
+  .count.bad { color: #d33; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Студия Евы</h1>
+  <p id="now">Время и погода берутся по Одессе в момент заказа</p>
+</header>
+<nav id="tabs">
+  <button data-tab="order" class="on">🆕 Заказ</button>
+  <button data-tab="free">✍️ Свой запрос</button>
+  <button data-tab="pose">🧍 Поза по фото</button>
+  <button data-tab="style">💬 Стиль Threads</button>
+</nav>
+
+<!-- 1. Order from presets -->
+<section id="order" class="on">
+  <h2>Что делаем</h2>
+  <div class="seg" id="kind">
+    <button data-k="photo" class="on">📸 Фото</button>
+    <button data-k="stories">📱 Сторис</button>
+    <button data-k="threads">🧵 Threads</button>
+  </div>
+  <h2>Вариант</h2>
+  <div class="grid" id="types"></div>
+  <h2>Пожелание (необязательно)</h2>
+  <textarea id="orderNote" placeholder="Например: в красном, у окна, с котом"></textarea>
+</section>
+
+<!-- 2. Free-text request -->
+<section id="free">
+  <h2>Что сделать</h2>
+  <div class="seg" id="freeKind">
+    <button data-k="photo" class="on">📸 Фото</button>
+    <button data-k="stories">📱 Сторис</button>
+    <button data-k="threads">🧵 Threads</button>
+  </div>
+  <h2>Опиши своими словами</h2>
+  <textarea id="freeText" style="min-height:160px"
+    placeholder="Ева утром на кухне в мужской рубашке, пьёт кофе, за окном снег…"></textarea>
+  <div class="count" id="freeCount"></div>
+</section>
+
+<!-- 3. Pose from a reference photo -->
+<section id="pose">
+  <p class="note">Выбери новую локацию и нажми «Дальше». Приложение закроется, бот попросит прислать фото с позой. Я возьму с фото только позу и ракурс, а человека заменю на Еву.</p>
+  <h2>Локация</h2>
+  <div class="grid" id="locs"></div>
+  <h2>Одежда (необязательно)</h2>
+  <input id="poseOutfit" placeholder="Например: чёрное кружево / джинсы и свитер">
+  <h2>Ещё пожелания</h2>
+  <textarea id="poseNote" placeholder="Например: вечер, свечи"></textarea>
+</section>
+
+<!-- 4. Liked Threads texts -->
+<section id="style">
+  <p class="note">Вставь тексты из Threads, которые тебе понравились (чужие или Евы). Несколько текстов раздели пустой строкой с <b>---</b>. Я соберу из них библиотеку стиля и буду писать похоже.</p>
+  <h2>Тексты</h2>
+  <textarea id="likes" style="min-height:220px" placeholder="Первый текст…&#10;---&#10;Второй текст…"></textarea>
+  <div class="count" id="likesCount"></div>
+  <h2>Что в них нравится (необязательно)</h2>
+  <input id="likesWhy" placeholder="Например: коротко, с самоиронией, без хештегов">
+</section>
+
+<script>
+const tg = window.Telegram?.WebApp;
+tg?.ready(); tg?.expand();
+
+const TYPES = {
+  photo: [
+    ["p_belyo", "👙 Бельё дома"], ["p_hosp_day", "🏥 Больница", "повседневное"],
+    ["p_hosp_spicy", "🏥 Больница", "пикантное"], ["p_street", "🏙 Улица / город"],
+    ["p_home", "🏠 Дом", "повседневное"], ["p_gym", "🏋️ Зал"], ["p_cafe", "☕ Кафе / свидание"],
+  ],
+  stories: [
+    ["s_morning", "☀️ Утро", "кофе, сборы"], ["s_shift", "🏥 Смена", "дорога на работу"],
+    ["s_evening", "🌙 Вечер дома"], ["s_cooking", "🍳 Готовлю"], ["s_walk", "🚶 Прогулка"],
+    ["s_blackout", "🔦 Свет выключили", "тревога"], ["s_outfit", "💄 Образ дня"],
+    ["s_poll", "📊 Опрос", "вопрос подписчикам"],
+  ],
+  threads: [
+    ["t_flirt", "🔥 Флирт", "пикантный"], ["t_debate", "⚡ Спорный"], ["t_emo", "💔 Эмоциональный"],
+    ["t_fun", "😂 Юмор"], ["t_war", "🇺🇦 Жизнь в войну"], ["t_work", "🩺 Работа медсестры"],
+  ],
+};
+const LOCS = [
+  ["bedroom", "🛏 Спальня Евы"], ["kitchen", "🍳 Кухня Евы"], ["bathroom", "🛁 Ванная Евы"],
+  ["hallway", "🪞 Прихожая, зеркало"], ["balcony", "🌿 Балкон"], ["street", "🏙 Улица Одессы"],
+  ["sea", "🌊 Море / набережная"], ["cafe", "☕ Кафе"], ["gym", "🏋️ Зал"], ["hospital", "🏥 Больница"],
+];
+
+const state = { tab: "order", kind: "photo", type: null, freeKind: "photo", loc: null };
+const $ = (id) => document.getElementById(id);
+const MAX = 3800; // Telegram sendData limit is 4096 bytes
+
+function chips(el, items, selected, onPick) {
+  el.innerHTML = "";
+  for (const [id, label, sub] of items) {
+    const b = document.createElement("button");
+    b.className = "chip" + (id === selected ? " on" : "");
+    b.innerHTML = label + (sub ? `<small>${sub}</small>` : "");
+    b.onclick = () => { onPick(id); tg?.HapticFeedback?.selectionChanged(); };
+    el.appendChild(b);
+  }
+}
+function seg(el, key) {
+  el.querySelectorAll("button").forEach((b) => b.onclick = () => {
+    state[key] = b.dataset.k;
+    el.querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
+    if (key === "kind") state.type = null;
+    render();
+  });
+}
+const bytes = (s) => new TextEncoder().encode(s).length;
+function payload() {
+  switch (state.tab) {
+    case "order": return state.type && { a: "order", type: state.type, note: $("orderNote").value.trim() };
+    case "free": { const t = $("freeText").value.trim(); return t && { a: "free", target: state.freeKind, text: t }; }
+    case "pose": return state.loc && { a: "pose", location: state.loc,
+                   outfit: $("poseOutfit").value.trim(), note: $("poseNote").value.trim() };
+    case "style": {
+      const texts = $("likes").value.split(/\n\s*---\s*\n/).map((s) => s.trim()).filter(Boolean);
+      return texts.length && { a: "likes", texts, why: $("likesWhy").value.trim() };
+    }
+  }
+}
+const BTN = { order: "Заказать", free: "Отправить запрос", pose: "Дальше: прислать фото позы", style: "Сохранить в стиль" };
+
+function render() {
+  chips($("types"), TYPES[state.kind], state.type, (id) => { state.type = id; render(); });
+  chips($("locs"), LOCS, state.loc, (id) => { state.loc = id; render(); });
+  for (const [ta, cnt] of [["freeText", "freeCount"], ["likes", "likesCount"]]) {
+    const n = bytes(JSON.stringify($(ta).value));
+    $(cnt).textContent = n > 200 ? `${Math.round(n / MAX * 100)}% от лимита одного отправления` : "";
+    $(cnt).classList.toggle("bad", n > MAX);
+  }
+  const p = payload();
+  const ok = p && bytes(JSON.stringify(p)) <= MAX;
+  if (tg) {
+    tg.MainButton.setText(BTN[state.tab]);
+    ok ? tg.MainButton.show().enable() : tg.MainButton.hide();
+  }
+}
+
+document.querySelectorAll("#tabs button").forEach((b) => b.onclick = () => {
+  state.tab = b.dataset.tab;
+  document.querySelectorAll("#tabs button").forEach((x) => x.classList.toggle("on", x === b));
+  document.querySelectorAll("section").forEach((s) => s.classList.toggle("on", s.id === state.tab));
+  render();
+});
+seg($("kind"), "kind"); seg($("freeKind"), "freeKind");
+document.querySelectorAll("textarea, input").forEach((el) => el.addEventListener("input", render));
+tg?.MainButton.onClick(() => {
+  const p = payload();
+  if (!p) return;
+  tg.HapticFeedback?.notificationOccurred("success");
+  tg.sendData(JSON.stringify(p)); // closes the app; the bot receives web_app_data
+});
+if (!tg?.initData) $("now").textContent = "Открой студию кнопкой «📱 Студия» в боте — из браузера отправка не работает.";
+render();
+</script>
+</body>
+</html>
