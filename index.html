@@ -114,6 +114,7 @@ tg?.ready(); tg?.expand();
 
 const TYPES = {
   photo: [
+    ["p_ideas", "💡 Идеи из трендов", "5 идей с кнопками"],
     ["p_belyo", "👙 Бельё дома"], ["p_hosp_day", "🏥 Больница", "повседневное"],
     ["p_hosp_spicy", "🏥 Больница", "пикантное"], ["p_street", "🏙 Улица / город"],
     ["p_home", "🏠 Дом", "повседневное"], ["p_gym", "🏋️ Зал"], ["p_cafe", "☕ Кафе / свидание"],
@@ -183,7 +184,7 @@ function render() {
   const p = payload();
   const ok = p && bytes(JSON.stringify(p)) <= MAX;
   if (tg) {
-    tg.MainButton.setText(BTN[state.tab]);
+    tg.MainButton.setText(state.tab === "order" && state.type === "p_ideas" ? "Получить идеи" : BTN[state.tab]);
     ok ? tg.MainButton.show().enable() : tg.MainButton.hide();
   }
 }
