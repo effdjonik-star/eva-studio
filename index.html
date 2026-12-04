@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Студия Евы</title>
+<title>Студия</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
   :root {
@@ -45,12 +45,20 @@
   .note { color: var(--hint); font-size: 13px; margin: 8px 4px; }
   .count { text-align: right; color: var(--hint); font-size: 12px; margin: 4px 4px 0; }
   .count.bad { color: #d33; }
+  header .seg { margin-bottom: 12px; }
+  #cond { padding: 0 16px; }
+  #cond .seg { margin-bottom: 6px; }
+  #cond .seg button { padding: 7px 2px; font-size: 13px; }
 </style>
 </head>
 <body>
 <header>
-  <h1>Студия Евы</h1>
-  <p id="now">Время и погода берутся по Одессе в момент заказа</p>
+  <div class="seg" id="hero">
+    <button data-k="eva" class="on">🇺🇦 Ева</button>
+    <button data-k="mia">🇺🇸 Мия</button>
+  </div>
+  <h1 id="title">Студия Евы</h1>
+  <p id="now"></p>
 </header>
 <nav id="tabs">
   <button data-tab="order" class="on">🆕 Заказ</button>
@@ -58,6 +66,19 @@
   <button data-tab="pose">🧍 Поза по фото</button>
   <button data-tab="style">💬 Стиль Threads</button>
 </nav>
+
+<div id="cond">
+  <h2>Время суток</h2>
+  <div class="seg" id="daypart">
+    <button data-k="now" class="on">Сейчас</button><button data-k="morning">Утро</button>
+    <button data-k="day">День</button><button data-k="evening">Вечер</button><button data-k="night">Ночь</button>
+  </div>
+  <h2>Погода</h2>
+  <div class="seg" id="weather">
+    <button data-k="auto" class="on">Авто</button><button data-k="sun">☀️</button>
+    <button data-k="cloud">☁️</button><button data-k="rain">🌧</button><button data-k="snow">❄️</button>
+  </div>
+</div>
 
 <!-- 1. Order from presets -->
 <section id="order" class="on">
@@ -83,13 +104,13 @@
   </div>
   <h2>Опиши своими словами</h2>
   <textarea id="freeText" style="min-height:160px"
-    placeholder="Ева утром на кухне в мужской рубашке, пьёт кофе, за окном снег…"></textarea>
+    placeholder=""></textarea>
   <div class="count" id="freeCount"></div>
 </section>
 
 <!-- 3. Pose from a reference photo -->
 <section id="pose">
-  <p class="note">Выбери новую локацию и нажми «Дальше». Приложение закроется, бот попросит прислать фото с позой. Я возьму с фото только позу и ракурс, а человека заменю на Еву.</p>
+  <p class="note" id="poseNoteText"></p>
   <h2>Локация</h2>
   <div class="grid" id="locs"></div>
   <h2>Одежда (необязательно)</h2>
@@ -112,31 +133,67 @@
 const tg = window.Telegram?.WebApp;
 tg?.ready(); tg?.expand();
 
-const TYPES = {
-  photo: [
-    ["p_ideas", "💡 Идеи из трендов", "5 идей с кнопками"],
-    ["p_belyo", "👙 Бельё дома"], ["p_hosp_day", "🏥 Больница", "повседневное"],
-    ["p_hosp_spicy", "🏥 Больница", "пикантное"], ["p_street", "🏙 Улица / город"],
-    ["p_home", "🏠 Дом", "повседневное"], ["p_gym", "🏋️ Зал"], ["p_cafe", "☕ Кафе / свидание"],
-  ],
-  stories: [
-    ["s_morning", "☀️ Утро", "кофе, сборы"], ["s_shift", "🏥 Смена", "дорога на работу"],
-    ["s_evening", "🌙 Вечер дома"], ["s_cooking", "🍳 Готовлю"], ["s_walk", "🚶 Прогулка"],
-    ["s_blackout", "🔦 Свет выключили", "тревога"], ["s_outfit", "💄 Образ дня"],
-    ["s_poll", "📊 Опрос", "вопрос подписчикам"],
-  ],
-  threads: [
-    ["t_flirt", "🔥 Флирт", "пикантный"], ["t_debate", "⚡ Спорный"], ["t_emo", "💔 Эмоциональный"],
-    ["t_fun", "😂 Юмор"], ["t_war", "🇺🇦 Жизнь в войну"], ["t_work", "🩺 Работа медсестры"],
-  ],
+const HEROES = {
+  eva: {
+    name: "Евы", who: "Еву", tz: "Europe/Kyiv", city: "Одесса",
+    free: "Ева утром на кухне в мужской рубашке, пьёт кофе, за окном снег…",
+    types: {
+      photo: [
+        ["p_ideas", "💡 Идеи из трендов", "5 идей с кнопками"],
+        ["p_belyo", "👙 Бельё дома"], ["p_hosp_day", "🏥 Больница", "повседневное"],
+        ["p_hosp_spicy", "🏥 Больница", "пикантное"], ["p_street", "🏙 Улица / город"],
+        ["p_home", "🏠 Дом", "повседневное"], ["p_gym", "🏋️ Зал"], ["p_cafe", "☕ Кафе / свидание"],
+      ],
+      stories: [
+        ["s_morning", "☀️ Утро", "кофе, сборы"], ["s_shift", "🏥 Смена", "дорога на работу"],
+        ["s_evening", "🌙 Вечер дома"], ["s_cooking", "🍳 Готовлю"], ["s_walk", "🚶 Прогулка"],
+        ["s_blackout", "🔦 Свет выключили", "тревога"], ["s_outfit", "💄 Образ дня"],
+        ["s_poll", "📊 Опрос", "вопрос подписчикам"],
+      ],
+      threads: [
+        ["t_flirt", "🔥 Флирт", "пикантный"], ["t_debate", "⚡ Спорный"], ["t_emo", "💔 Эмоциональный"],
+        ["t_fun", "😂 Юмор"], ["t_war", "🇺🇦 Жизнь в войну"], ["t_work", "🩺 Работа медсестры"],
+      ],
+    },
+    locs: [
+      ["bedroom", "🛏 Спальня Евы"], ["kitchen", "🍳 Кухня Евы"], ["bathroom", "🛁 Ванная Евы"],
+      ["hallway", "🪞 Прихожая, зеркало"], ["balcony", "🌿 Балкон"], ["street", "🏙 Улица Одессы"],
+      ["sea", "🌊 Море / набережная"], ["cafe", "☕ Кафе"], ["gym", "🏋️ Зал"], ["hospital", "🏥 Больница"],
+    ],
+  },
+  mia: {
+    name: "Мии", who: "Мию", tz: "America/New_York", city: "Нью-Джерси",
+    free: "Mia at the pool terrace in a black one-piece, sunglasses, glass of rosé, side-eye to the camera…",
+    types: {
+      photo: [
+        ["m_belyo", "👙 Бельё дома", "спальня, гардеробная"], ["m_pool", "🏊 Бассейн / терраса"],
+        ["m_closet", "👠 Гардеробная", "сборы, образ"], ["m_home", "🏠 Дом", "кухня, гостиная, зал"],
+        ["m_nyc", "🗽 Нью-Йорк", "улица, локации"], ["m_dinner", "🍸 Ресторан / свидание"],
+        ["m_spa", "🛁 Ванная / спа"], ["m_car", "🚘 В машине / поездка"],
+      ],
+      stories: [
+        ["ms_morning", "☕ Утро", "кофе, халат"], ["ms_ready", "💄 Собираюсь", "образ дня"],
+        ["ms_nyc", "🗽 День в городе"], ["ms_wine", "🍷 Вечер с вином"],
+        ["ms_pool", "🏊 У бассейна"], ["ms_poll", "📊 Опрос", "вопрос подписчикам"],
+      ],
+      threads: [
+        ["mt_flirt", "🔥 Флирт", "дерзкий"], ["mt_bitchy", "💅 Стервозный", "мнение"],
+        ["mt_dating", "💔 Свидания после 50"], ["mt_rich", "💎 Богатая жизнь"],
+        ["mt_fun", "😂 Юмор"], ["mt_advice", "🍷 Совет от взрослой женщины"],
+      ],
+    },
+    locs: [
+      ["ml_bedroom", "🛏 Спальня Мии"], ["ml_closet", "👠 Гардеробная"], ["ml_kitchen", "🍳 Кухня"],
+      ["ml_living", "🛋 Гостиная"], ["ml_hall", "🏛 Большой зал"], ["ml_bath", "🛁 Ванная"],
+      ["ml_pool", "🏊 Бассейн / терраса"], ["ml_nyc", "🗽 Нью-Йорк"], ["ml_restaurant", "🍸 Ресторан"],
+      ["ml_car", "🚘 Машина"],
+    ],
+  },
 };
-const LOCS = [
-  ["bedroom", "🛏 Спальня Евы"], ["kitchen", "🍳 Кухня Евы"], ["bathroom", "🛁 Ванная Евы"],
-  ["hallway", "🪞 Прихожая, зеркало"], ["balcony", "🌿 Балкон"], ["street", "🏙 Улица Одессы"],
-  ["sea", "🌊 Море / набережная"], ["cafe", "☕ Кафе"], ["gym", "🏋️ Зал"], ["hospital", "🏥 Больница"],
-];
-
-const state = { tab: "order", kind: "photo", type: null, freeKind: "photo", loc: null };
+let saved = "eva";
+try { saved = localStorage.getItem("hero") || "eva"; } catch (e) {}
+const state = { hero: HEROES[saved] ? saved : "eva", tab: "order", kind: "photo", type: null,
+                freeKind: "photo", loc: null, daypart: "now", weather: "auto" };
 const $ = (id) => document.getElementById(id);
 const MAX = 3800; // Telegram sendData limit is 4096 bytes
 
@@ -150,37 +207,59 @@ function chips(el, items, selected, onPick) {
     el.appendChild(b);
   }
 }
-function seg(el, key) {
+function seg(el, key, after) {
   el.querySelectorAll("button").forEach((b) => b.onclick = () => {
     state[key] = b.dataset.k;
     el.querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
-    if (key === "kind") state.type = null;
+    if (after) after();
     render();
   });
+  el.querySelectorAll("button").forEach((x) => x.classList.toggle("on", x.dataset.k === state[key]));
 }
 const bytes = (s) => new TextEncoder().encode(s).length;
 function payload() {
+  const base = { hero: state.hero, daypart: state.daypart, weather: state.weather };
   switch (state.tab) {
-    case "order": return state.type && { a: "order", type: state.type, note: $("orderNote").value.trim() };
-    case "free": { const t = $("freeText").value.trim(); return t && { a: "free", target: state.freeKind, text: t }; }
-    case "pose": return state.loc && { a: "pose", location: state.loc,
+    case "order": return state.type && { a: "order", ...base, type: state.type, note: $("orderNote").value.trim() };
+    case "free": { const t = $("freeText").value.trim(); return t && { a: "free", ...base, target: state.freeKind, text: t }; }
+    case "pose": return state.loc && { a: "pose", ...base, location: state.loc,
                    outfit: $("poseOutfit").value.trim(), note: $("poseNote").value.trim() };
     case "style": {
       const texts = $("likes").value.split(/\n\s*---\s*\n/).map((s) => s.trim()).filter(Boolean);
-      return texts.length && { a: "likes", texts, why: $("likesWhy").value.trim() };
+      return texts.length && { a: "likes", hero: state.hero, texts, why: $("likesWhy").value.trim() };
     }
   }
 }
 const BTN = { order: "Заказать", free: "Отправить запрос", pose: "Дальше: прислать фото позы", style: "Сохранить в стиль" };
 
+function clock() {
+  const H = HEROES[state.hero];
+  let t = "";
+  try {
+    t = new Intl.DateTimeFormat("ru-RU", { timeZone: H.tz, weekday: "short", hour: "2-digit", minute: "2-digit" })
+          .format(new Date());
+  } catch (e) {}
+  $("now").textContent = tg?.initData || !tg
+    ? `${H.city}: сейчас ${t}. «Сейчас» и «Авто» = время и погода там в момент заказа.`
+    : "";
+  if (!tg?.initData) $("now").textContent += " Открой студию кнопкой «📱 Студия» в боте — из браузера отправка не работает.";
+}
+
 function render() {
-  chips($("types"), TYPES[state.kind], state.type, (id) => { state.type = id; render(); });
-  chips($("locs"), LOCS, state.loc, (id) => { state.loc = id; render(); });
+  const H = HEROES[state.hero];
+  $("title").textContent = "Студия " + H.name;
+  document.title = "Студия " + H.name;
+  $("freeText").placeholder = H.free;
+  $("poseNoteText").textContent = `Выбери локацию и нажми «Дальше». Приложение закроется, бот попросит прислать фото с позой. Я возьму с фото только позу и ракурс, а человека заменю на ${H.who}.`;
+  $("cond").style.display = state.tab === "style" ? "none" : "";
+  chips($("types"), H.types[state.kind], state.type, (id) => { state.type = id; render(); });
+  chips($("locs"), H.locs, state.loc, (id) => { state.loc = id; render(); });
   for (const [ta, cnt] of [["freeText", "freeCount"], ["likes", "likesCount"]]) {
     const n = bytes(JSON.stringify($(ta).value));
     $(cnt).textContent = n > 200 ? `${Math.round(n / MAX * 100)}% от лимита одного отправления` : "";
     $(cnt).classList.toggle("bad", n > MAX);
   }
+  clock();
   const p = payload();
   const ok = p && bytes(JSON.stringify(p)) <= MAX;
   if (tg) {
@@ -195,7 +274,13 @@ document.querySelectorAll("#tabs button").forEach((b) => b.onclick = () => {
   document.querySelectorAll("section").forEach((s) => s.classList.toggle("on", s.id === state.tab));
   render();
 });
-seg($("kind"), "kind"); seg($("freeKind"), "freeKind");
+seg($("hero"), "hero", () => {
+  state.type = null; state.loc = null;
+  try { localStorage.setItem("hero", state.hero); } catch (e) {}
+});
+seg($("kind"), "kind", () => { state.type = null; });
+seg($("freeKind"), "freeKind");
+seg($("daypart"), "daypart"); seg($("weather"), "weather");
 document.querySelectorAll("textarea, input").forEach((el) => el.addEventListener("input", render));
 tg?.MainButton.onClick(() => {
   const p = payload();
@@ -203,7 +288,7 @@ tg?.MainButton.onClick(() => {
   tg.HapticFeedback?.notificationOccurred("success");
   tg.sendData(JSON.stringify(p)); // closes the app; the bot receives web_app_data
 });
-if (!tg?.initData) $("now").textContent = "Открой студию кнопкой «📱 Студия» в боте — из браузера отправка не работает.";
+setInterval(clock, 30000);
 render();
 </script>
 </body>
