@@ -124,8 +124,8 @@ def load_credentials():
 BROWSERS = {
     "safari": {"app": "Safari", "exec": "do JavaScript js in tb",
                "menu": "в Safari: Настройки → Дополнения → включить «Показывать функции "
-                       "для веб-разработчиков», затем меню «Разработка» → «Разрешить "
-                       "JavaScript из Apple Events»"},
+                       "для веб-разработчиков»; затем Настройки → вкладка «Разработчик» → "
+                       "включить «Разрешить JavaScript из Apple Events»"},
     "chrome": {"app": "Google Chrome", "exec": "execute tb javascript js",
                "menu": "в Chrome: меню «Вид» → «Разработчик» → «Разрешить JavaScript из "
                        "Apple Events»"},
