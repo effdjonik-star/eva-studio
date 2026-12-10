@@ -19,6 +19,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 import sys
 import tempfile
 from datetime import datetime
@@ -293,12 +294,40 @@ def print_pdf(html_path, pdf_path):
            "--no-pdf-header-footer", "--print-to-pdf-no-header",
            "--run-all-compositor-stages-before-draw", "--virtual-time-budget=5000",
            "--print-to-pdf=" + str(pdf_path), Path(html_path).resolve().as_uri()]
+    # Headless Chrome sometimes keeps running after it has written a large PDF.
+    # Wait until the file is complete (ends with %%EOF and stops growing), then stop it.
+    if Path(pdf_path).exists():
+        Path(pdf_path).unlink()
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    last, stable, deadline = -1, 0, time.time() + 900
     try:
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+        while proc.poll() is None and time.time() < deadline:
+            time.sleep(1)
+            p = Path(pdf_path)
+            if not p.exists():
+                continue
+            size = p.stat().st_size
+            if size > 1000 and size == last:
+                with open(p, "rb") as fh:
+                    fh.seek(max(0, size - 32))
+                    done = b"%%EOF" in fh.read()
+                stable = stable + 1 if done else 0
+                if stable >= 3:
+                    break
+            else:
+                stable = 0
+            last = size
     finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        out, err = proc.communicate()
         shutil.rmtree(profile, ignore_errors=True)
     if not Path(pdf_path).exists() or Path(pdf_path).stat().st_size < 1000:
-        raise SystemExit("Браузер не сохранил PDF.\n%s\n%s" % (res.stdout[-800:], res.stderr[-1500:]))
+        raise SystemExit("Браузер не сохранил PDF.\n%s\n%s" % ((out or "")[-800:], (err or "")[-1500:]))
     return browser
 
 

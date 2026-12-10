@@ -150,6 +150,7 @@ python3 SKILL_DIR/scripts/media.py sheet <видео.mp4> --out <кадры.jpg>
 # скриншот страницы (не reddit.com — там браузер без входа, Reddit блокирует)
 python3 SKILL_DIR/scripts/screenshot.py "https://…" -o <папка>/shots/имя.jpg --height 1600
 ```
+- **Не запускай `screenshot.py` одновременно с чтением Reddit через браузер** (`REDDIT_BROWSER`): AppleScript «tell application Google Chrome» может попасть в headless-экземпляр — скриншоты получатся с капчей Reddit, а запросы к Reddit упадут. Сначала дождись конца сбора, потом снимай скриншоты.
 - Для каждого файла `media/media.json` хранит источник: пост, сабреддит, ⬆, дату,
   ссылку — подпись под картинкой бери оттуда.
 - Видео в PDF не играет: ставь обложку (`-poster.jpg`) со ссылкой на файл или пост
