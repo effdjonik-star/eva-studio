@@ -20,7 +20,8 @@ Reddit, — от вашего аккаунта, без ключей и заяв�
 python3 ~/.claude/skills/reddit-research/scripts/reddit_api.py whoami
 ```
 
-Нужен другой браузер — задайте `REDDIT_BROWSER=chrome` или `REDDIT_BROWSER=safari`.
+Какой браузер использовать, запоминается строкой `REDDIT_BROWSER=chrome` (или
+`safari`) в файле `~/.config/reddit-research/credentials.env`.
 
 ---
 

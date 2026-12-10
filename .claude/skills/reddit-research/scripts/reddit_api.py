@@ -193,12 +193,12 @@ def _osascript(script, args=(), browser=None, timeout=90):
 
 
 def _pick_browser():
-    """REDDIT_BROWSER=safari|chrome wins; else a running browser that already has a
+    """REDDIT_BROWSER=safari|chrome (env or credentials.env) wins; else a running browser that already has a
     reddit.com tab (Safari first); else a running Safari, then Chrome."""
     global _browser
     if _browser:
         return _browser
-    env = (os.environ.get("REDDIT_BROWSER") or "").lower()
+    env = (os.environ.get("REDDIT_BROWSER") or load_credentials().get("REDDIT_BROWSER") or "").lower()
     if env in BROWSERS:
         _browser = env
         return env
