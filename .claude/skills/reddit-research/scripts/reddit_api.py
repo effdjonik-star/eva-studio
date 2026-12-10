@@ -116,70 +116,119 @@ def load_credentials():
     return creds
 
 
-# --------------------------------------------------------------------------- Chrome bridge (macOS)
+# --------------------------------------------------------------------------- browser bridge (macOS)
+# Reads reddit.com JSON from inside a tab of the user's own logged-in browser
+# (Safari or Google Chrome), via AppleScript. Needs, once, the browser's
+# "Allow JavaScript from Apple Events" option.
 
-CHROME_APP = os.environ.get("REDDIT_CHROME_APP", "Google Chrome")
+BROWSERS = {
+    "safari": {"app": "Safari", "exec": "do JavaScript js in tb",
+               "menu": "в Safari: Настройки → Дополнения → включить «Показывать функции "
+                       "для веб-разработчиков», затем меню «Разработка» → «Разрешить "
+                       "JavaScript из Apple Events»"},
+    "chrome": {"app": "Google Chrome", "exec": "execute tb javascript js",
+               "menu": "в Chrome: меню «Вид» → «Разработчик» → «Разрешить JavaScript из "
+                       "Apple Events»"},
+}
 
-_APPLESCRIPT = r'''
+_FIND_TAB = r"""
 on run argv
   set js to item 1 of argv
-  tell application "%s"
-    set t to missing value
+  tell application "%(app)s"
     repeat with w in windows
       repeat with tb in tabs of w
-        if (URL of tb) starts with "https://www.reddit.com" then
-          set t to tb
-          exit repeat
+        set u to ""
+        try
+          set u to URL of tb
+        end try
+        if u starts with "https://www.reddit.com" then
+          return %(exec)s
         end if
       end repeat
-      if t is not missing value then exit repeat
     end repeat
-    if t is missing value then return "NO_REDDIT_TAB"
-    return execute t javascript js
   end tell
+  return "NO_REDDIT_TAB"
 end run
-'''
+"""
 
 _JS = ("(function(){try{var x=new XMLHttpRequest();x.open('GET',%s,false);x.send();"
        "return x.status+'\\n'+x.responseText;}catch(e){return '0\\n'+e;}})()")
 
-
-def chrome_available():
-    if sys.platform != "darwin":
-        return False
-    return Path("/Applications/%s.app" % CHROME_APP).exists() or \
-        Path("~/Applications/%s.app" % CHROME_APP).expanduser().exists()
+_browser = None
 
 
-def _osascript(script, *args, timeout=90):
+def _app_installed(app):
+    return Path("/Applications/%s.app" % app).exists() or \
+        Path("~/Applications/%s.app" % app).expanduser().exists() or \
+        (app == "Safari" and Path("/System/Applications/Safari.app").exists())
+
+
+def _app_running(app):
+    import subprocess
+    res = subprocess.run(["osascript", "-e", 'application "%s" is running' % app],
+                         capture_output=True, text=True)
+    return res.stdout.strip() == "true"
+
+
+def chrome_available():  # name kept: "a browser bridge is possible here"
+    return sys.platform == "darwin" and any(_app_installed(b["app"]) for b in BROWSERS.values())
+
+
+def _osascript(script, args=(), browser=None, timeout=90):
     import subprocess
     res = subprocess.run(["osascript", "-e", script] + list(args),
                          capture_output=True, text=True, timeout=timeout)
     if res.returncode != 0:
         err = res.stderr.strip()
-        if "JavaScript" in err or "Apple Events" in err or "Apple-событ" in err:
-            raise RedditError("В Chrome выключено «Разрешить JavaScript из Apple Events». "
-                              "Включите один раз: меню Chrome «Вид» → «Разработчик» → "
-                              "«Разрешить JavaScript из Apple Events».")
-        if "-1743" in err or "not allowed" in err.lower() or "не разрешено" in err:
-            raise RedditError("macOS не разрешила управлять Chrome. Откройте Системные настройки → "
-                              "Конфиденциальность и безопасность → Автоматизация и разрешите "
-                              "управлять Google Chrome.")
-        raise RedditError("Не удалось обратиться к Chrome: %s" % err[:300])
+        b = BROWSERS.get(browser or "", {})
+        if "JavaScript" in err:
+            raise RedditError("Браузеру нужно один раз разрешить чтение страниц: %s."
+                              % b.get("menu", "включите «Разрешить JavaScript из Apple Events»"))
+        if "-1743" in err or "not allowed" in err.lower() or "not authorized" in err.lower():
+            raise RedditError("macOS не разрешила управлять браузером. Системные настройки → "
+                              "Конфиденциальность и безопасность → Автоматизация: разрешите "
+                              "управлять %s." % b.get("app", "браузером"))
+        raise RedditError("Не удалось обратиться к браузеру: %s" % err[:300])
     return res.stdout.rstrip("\n")
 
 
+def _pick_browser():
+    """REDDIT_BROWSER=safari|chrome wins; else a running browser that already has a
+    reddit.com tab (Safari first); else a running Safari, then Chrome."""
+    global _browser
+    if _browser:
+        return _browser
+    env = (os.environ.get("REDDIT_BROWSER") or "").lower()
+    if env in BROWSERS:
+        _browser = env
+        return env
+    running = [k for k, b in BROWSERS.items() if _app_installed(b["app"]) and _app_running(b["app"])]
+    for k in running:
+        try:
+            out = _osascript(_FIND_TAB % {"app": BROWSERS[k]["app"], "exec": "u"}, ["x"], k)
+        except RedditError:
+            continue
+        if out.startswith("https://www.reddit.com"):
+            _browser = k
+            return k
+    _browser = running[0] if running else ("safari" if _app_installed("Safari") else "chrome")
+    return _browser
+
+
 def chrome_fetch(url):
-    """GET a reddit.com URL from inside the user's logged-in Chrome tab."""
+    """GET a reddit.com URL from inside the user's logged-in browser tab."""
+    k = _pick_browser()
+    b = BROWSERS[k]
+    script = _FIND_TAB % b
     js = _JS % json.dumps(url)
-    out = _osascript(_APPLESCRIPT % CHROME_APP, js)
+    out = _osascript(script, [js], k)
     if out == "NO_REDDIT_TAB":
-        log("· Открываю reddit.com в Chrome…")
-        _osascript('tell application "%s" to open location "https://www.reddit.com/"' % CHROME_APP)
+        log("· Открываю reddit.com в %s…" % b["app"])
+        _osascript('tell application "%s" to open location "https://www.reddit.com/"' % b["app"], (), k)
         time.sleep(8)
-        out = _osascript(_APPLESCRIPT % CHROME_APP, js)
+        out = _osascript(script, [js], k)
         if out == "NO_REDDIT_TAB":
-            raise RedditError("Не получилось открыть reddit.com в Chrome.")
+            raise RedditError("Не получилось открыть reddit.com в %s." % b["app"])
     status, _, body = out.partition("\n")
     try:
         return int(status), body
@@ -213,9 +262,9 @@ class Reddit:
         elif allow_public:
             self.mode = "public"
         else:
-            raise RedditError("Нет способа прочитать Reddit: нет ключей API и нет Chrome на Mac.")
+            raise RedditError("Нет способа прочитать Reddit: нет ключей API и нет Safari/Chrome на Mac.")
         if self.mode == "browser":
-            log("· Читаю Reddit через ваш Chrome (вы должны быть там залогинены).")
+            log("· Читаю Reddit через ваш браузер (%s), где вы залогинены." % BROWSERS[_pick_browser()]["app"])
         elif self.mode == "public":
             log("· Режим без аккаунта (публичный): Reddit часто его блокирует.")
         user = self.creds.get("REDDIT_USERNAME", "unknown")
@@ -290,7 +339,7 @@ class Reddit:
                     except ValueError:
                         raise RedditError("Reddit вернул не данные, а страницу (%s). Возможно, "
                                           "Reddit просит пройти проверку — откройте reddit.com в "
-                                          "Chrome и проверьте." % path)
+                                          "браузере и проверьте." % path)
                 if status in (429, 500, 502, 503, 504, 0):
                     pause = min(90, 15 * (attempt + 1))
                     log("… Reddit ответил %s, жду %.0f с" % (status or "без ответа", pause))
@@ -301,7 +350,7 @@ class Reddit:
                 if status == 403:
                     raise RedditError("Доступ закрыт (403): %s. Сабреддит приватный/забанен, или "
                                       "Reddit заблокировал запрос — проверьте, что вы залогинены "
-                                      "в Chrome." % path)
+                                      "в браузере." % path)
                 raise RedditError("HTTP %s для %s" % (status, path))
             headers = {"User-Agent": self.user_agent}
             if self.mode == "oauth":
@@ -406,9 +455,10 @@ class Reddit:
         if self.mode == "browser":
             me = self.get("/api/me.json").get("data") or {}
             if not me.get("name"):
-                raise RedditError("Chrome открыт, но вы не залогинены в Reddit. Войдите на "
-                                  "reddit.com в Chrome и повторите.")
-            return {"mode": "browser", "user": me.get("name"), "karma": me.get("total_karma")}
+                raise RedditError("Вы не залогинены в Reddit в %s. Войдите на reddit.com в этом "
+                                  "браузере и повторите." % BROWSERS[_pick_browser()]["app"])
+            return {"mode": "browser", "browser": BROWSERS[_pick_browser()]["app"],
+                    "user": me.get("name"), "karma": me.get("total_karma")}
         if self.mode != "oauth":
             return {"mode": self.mode, "user": None}
         me = self.get("/api/v1/me")
@@ -749,7 +799,7 @@ def main(argv=None):
     ap.add_argument("--public", action="store_true",
                     help="ignore saved credentials and read Reddit without an account")
     ap.add_argument("--browser", action="store_true",
-                    help="read Reddit through the logged-in Google Chrome (macOS)")
+                    help="read Reddit through your logged-in Safari/Chrome (macOS)")
     ap.add_argument("--require-account", action="store_true",
                     help="fail instead of falling back to no-account mode")
     ap.add_argument("--out", help="write JSON here instead of stdout")
