@@ -116,28 +116,108 @@ def load_credentials():
     return creds
 
 
+# --------------------------------------------------------------------------- Chrome bridge (macOS)
+
+CHROME_APP = os.environ.get("REDDIT_CHROME_APP", "Google Chrome")
+
+_APPLESCRIPT = r'''
+on run argv
+  set js to item 1 of argv
+  tell application "%s"
+    set t to missing value
+    repeat with w in windows
+      repeat with tb in tabs of w
+        if (URL of tb) starts with "https://www.reddit.com" then
+          set t to tb
+          exit repeat
+        end if
+      end repeat
+      if t is not missing value then exit repeat
+    end repeat
+    if t is missing value then return "NO_REDDIT_TAB"
+    return execute t javascript js
+  end tell
+end run
+'''
+
+_JS = ("(function(){try{var x=new XMLHttpRequest();x.open('GET',%s,false);x.send();"
+       "return x.status+'\\n'+x.responseText;}catch(e){return '0\\n'+e;}})()")
+
+
+def chrome_available():
+    if sys.platform != "darwin":
+        return False
+    return Path("/Applications/%s.app" % CHROME_APP).exists() or \
+        Path("~/Applications/%s.app" % CHROME_APP).expanduser().exists()
+
+
+def _osascript(script, *args, timeout=90):
+    import subprocess
+    res = subprocess.run(["osascript", "-e", script] + list(args),
+                         capture_output=True, text=True, timeout=timeout)
+    if res.returncode != 0:
+        err = res.stderr.strip()
+        if "JavaScript" in err or "Apple Events" in err or "Apple-событ" in err:
+            raise RedditError("В Chrome выключено «Разрешить JavaScript из Apple Events». "
+                              "Включите один раз: меню Chrome «Вид» → «Разработчик» → "
+                              "«Разрешить JavaScript из Apple Events».")
+        if "-1743" in err or "not allowed" in err.lower() or "не разрешено" in err:
+            raise RedditError("macOS не разрешила управлять Chrome. Откройте Системные настройки → "
+                              "Конфиденциальность и безопасность → Автоматизация и разрешите "
+                              "управлять Google Chrome.")
+        raise RedditError("Не удалось обратиться к Chrome: %s" % err[:300])
+    return res.stdout.rstrip("\n")
+
+
+def chrome_fetch(url):
+    """GET a reddit.com URL from inside the user's logged-in Chrome tab."""
+    js = _JS % json.dumps(url)
+    out = _osascript(_APPLESCRIPT % CHROME_APP, js)
+    if out == "NO_REDDIT_TAB":
+        log("· Открываю reddit.com в Chrome…")
+        _osascript('tell application "%s" to open location "https://www.reddit.com/"' % CHROME_APP)
+        time.sleep(8)
+        out = _osascript(_APPLESCRIPT % CHROME_APP, js)
+        if out == "NO_REDDIT_TAB":
+            raise RedditError("Не получилось открыть reddit.com в Chrome.")
+    status, _, body = out.partition("\n")
+    try:
+        return int(status), body
+    except ValueError:
+        return 0, out
+
+
 # --------------------------------------------------------------------------- client
 
 class Reddit:
-    def __init__(self, allow_public=True, force_public=False, min_interval=MIN_INTERVAL):
-        self.creds = {} if force_public else load_credentials()
+    def __init__(self, allow_public=True, force_mode=None, min_interval=MIN_INTERVAL):
+        """Modes: oauth (own API app), browser (the user's logged-in Chrome on macOS),
+        public (no account; Reddit usually blocks it). Default: oauth if keys are
+        saved, else browser on a Mac with Chrome, else public."""
+        force_mode = force_mode or os.environ.get("REDDIT_MODE") or None
+        self.creds = load_credentials() if force_mode in (None, "oauth") else {}
         self.min_interval = min_interval
         self._last = 0.0
         self.token = None
-        self.mode = None
         has_app = self.creds.get("REDDIT_CLIENT_ID") and self.creds.get("REDDIT_CLIENT_SECRET")
         has_user = (self.creds.get("REDDIT_USERNAME") and self.creds.get("REDDIT_PASSWORD")) \
             or self.creds.get("REDDIT_REFRESH_TOKEN")
-        if has_app and has_user:
+        if force_mode == "oauth" and not (has_app and has_user):
+            raise RedditError("Нет ключей Reddit в %s (см. SETUP.md)." % CRED_FILE)
+        if force_mode:
+            self.mode = force_mode
+        elif has_app and has_user:
             self.mode = "oauth"
+        elif chrome_available():
+            self.mode = "browser"
         elif allow_public:
             self.mode = "public"
-            log("· Режим без аккаунта (публичный): ~10 запросов в минуту.")
         else:
-            raise RedditError(
-                "Нет ключей Reddit. Положите их в %s (см. SETUP.md) или задайте "
-                "переменные REDDIT_CLIENT_ID, REDDIT_CLIENT_SECRET, REDDIT_USERNAME, "
-                "REDDIT_PASSWORD." % CRED_FILE)
+            raise RedditError("Нет способа прочитать Reddit: нет ключей API и нет Chrome на Mac.")
+        if self.mode == "browser":
+            log("· Читаю Reddit через ваш Chrome (вы должны быть там залогинены).")
+        elif self.mode == "public":
+            log("· Режим без аккаунта (публичный): Reddit часто его блокирует.")
         user = self.creds.get("REDDIT_USERNAME", "unknown")
         self.user_agent = self.creds.get("REDDIT_USER_AGENT") or \
             "script:reddit-research:v%s (by /u/%s)" % (VERSION, user)
@@ -202,6 +282,27 @@ class Reddit:
         url += "?" + urllib.parse.urlencode(params)
         for attempt in range(5):
             self._throttle()
+            if self.mode == "browser":
+                status, text = chrome_fetch(url)
+                if status == 200:
+                    try:
+                        return json.loads(text)
+                    except ValueError:
+                        raise RedditError("Reddit вернул не данные, а страницу (%s). Возможно, "
+                                          "Reddit просит пройти проверку — откройте reddit.com в "
+                                          "Chrome и проверьте." % path)
+                if status in (429, 500, 502, 503, 504, 0):
+                    pause = min(90, 15 * (attempt + 1))
+                    log("… Reddit ответил %s, жду %.0f с" % (status or "без ответа", pause))
+                    time.sleep(pause)
+                    continue
+                if status == 404:
+                    raise RedditError("Не найдено (404): %s" % path)
+                if status == 403:
+                    raise RedditError("Доступ закрыт (403): %s. Сабреддит приватный/забанен, или "
+                                      "Reddit заблокировал запрос — проверьте, что вы залогинены "
+                                      "в Chrome." % path)
+                raise RedditError("HTTP %s для %s" % (status, path))
             headers = {"User-Agent": self.user_agent}
             if self.mode == "oauth":
                 headers["Authorization"] = "bearer " + self._get_token()
@@ -245,8 +346,12 @@ class Reddit:
     def _throttle(self):
         """Global pause between requests, shared by all processes on this machine."""
         # without an account Reddit allows only ~10 requests/minute
-        interval = max(self.min_interval, float(os.environ.get("REDDIT_PUBLIC_INTERVAL", "6.5"))) \
-            if self.mode == "public" else self.min_interval
+        if self.mode == "public":
+            interval = max(self.min_interval, float(os.environ.get("REDDIT_PUBLIC_INTERVAL", "6.5")))
+        elif self.mode == "browser":  # a person-like pace in the user's own browser
+            interval = max(self.min_interval, float(os.environ.get("REDDIT_BROWSER_INTERVAL", "2.5")))
+        else:
+            interval = self.min_interval
         try:
             import fcntl
         except ImportError:  # Windows: per-process only
@@ -298,6 +403,12 @@ class Reddit:
 
     # ---- high level
     def whoami(self):
+        if self.mode == "browser":
+            me = self.get("/api/me.json").get("data") or {}
+            if not me.get("name"):
+                raise RedditError("Chrome открыт, но вы не залогинены в Reddit. Войдите на "
+                                  "reddit.com в Chrome и повторите.")
+            return {"mode": "browser", "user": me.get("name"), "karma": me.get("total_karma")}
         if self.mode != "oauth":
             return {"mode": self.mode, "user": None}
         me = self.get("/api/v1/me")
@@ -637,6 +748,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="Read-only Reddit client (reddit-research skill)")
     ap.add_argument("--public", action="store_true",
                     help="ignore saved credentials and read Reddit without an account")
+    ap.add_argument("--browser", action="store_true",
+                    help="read Reddit through the logged-in Google Chrome (macOS)")
     ap.add_argument("--require-account", action="store_true",
                     help="fail instead of falling back to no-account mode")
     ap.add_argument("--out", help="write JSON here instead of stdout")
@@ -667,7 +780,8 @@ def main(argv=None):
         if a.cmd == "login":
             write_json(login(open_browser=not a.no_browser), a.out)
             return 0
-        r = Reddit(allow_public=not a.require_account, force_public=a.public)
+        mode = "public" if a.public else "browser" if a.browser else None
+        r = Reddit(allow_public=not a.require_account, force_mode=mode)
         if a.cmd == "whoami":
             res = r.whoami()
         elif a.cmd == "find-subs":
