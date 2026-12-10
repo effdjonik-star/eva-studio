@@ -209,7 +209,9 @@ class Reddit:
 
     def _throttle(self):
         """Global pause between requests, shared by all processes on this machine."""
-        interval = self.min_interval * (3 if self.mode == "public" else 1)
+        # without an account Reddit allows only ~10 requests/minute
+        interval = max(self.min_interval, float(os.environ.get("REDDIT_PUBLIC_INTERVAL", "6.5"))) \
+            if self.mode == "public" else self.min_interval
         try:
             import fcntl
         except ImportError:  # Windows: per-process only
