@@ -62,6 +62,42 @@ def log(msg):
     print(msg, file=sys.stderr, flush=True)
 
 
+# --------------------------------------------------------------------------- TLS
+
+_SSL_CTX = None
+
+
+def ssl_context():
+    """python.org builds on macOS ship without CA certificates. Fall back to
+    certifi, or to the macOS system root certificates, so no setup is needed."""
+    global _SSL_CTX
+    if _SSL_CTX is not None:
+        return _SSL_CTX
+    import ssl
+    ctx = ssl.create_default_context()
+    if not ctx.get_ca_certs() and sys.platform == "darwin":
+        try:
+            import certifi  # type: ignore
+            ctx = ssl.create_default_context(cafile=certifi.where())
+        except ImportError:
+            bundle = Path("~/.cache/reddit-research/macos-roots.pem").expanduser()
+            if not bundle.exists() or bundle.stat().st_size < 1000:
+                import subprocess
+                pem = subprocess.run(
+                    ["security", "find-certificate", "-a", "-p",
+                     "/System/Library/Keychains/SystemRootCertificates.keychain"],
+                    capture_output=True, text=True).stdout
+                bundle.parent.mkdir(parents=True, exist_ok=True)
+                bundle.write_text(pem)
+            ctx = ssl.create_default_context(cafile=str(bundle))
+    _SSL_CTX = ctx
+    return ctx
+
+
+def urlopen(req, timeout):
+    return urllib.request.urlopen(req, timeout=timeout, context=ssl_context())
+
+
 # --------------------------------------------------------------------------- credentials
 
 def load_credentials():
@@ -132,7 +168,7 @@ class Reddit:
             AUTH_URL, data=urllib.parse.urlencode(form).encode(), method="POST",
             headers={"Authorization": "Basic " + basic, "User-Agent": self.user_agent})
         try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
+            with urlopen(req, timeout=30) as resp:
                 data = json.loads(resp.read().decode())
         except urllib.error.HTTPError as e:
             data = {"error": "HTTP %s" % e.code}
@@ -171,7 +207,7 @@ class Reddit:
                 headers["Authorization"] = "bearer " + self._get_token()
             req = urllib.request.Request(url, headers=headers)
             try:
-                with urllib.request.urlopen(req, timeout=40) as resp:
+                with urlopen(req, timeout=40) as resp:
                     self._respect_ratelimit(resp.headers)
                     return json.loads(resp.read().decode("utf-8"))
             except urllib.error.HTTPError as e:
@@ -448,7 +484,7 @@ def login(open_browser=True, timeout=300):
         "grant_type": "authorization_code", "code": result["code"], "redirect_uri": REDIRECT_URI}).encode(),
         headers={"Authorization": "Basic " + basic, "User-Agent": ua})
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        with urlopen(req, timeout=30) as resp:
             data = json.loads(resp.read().decode())
     except urllib.error.HTTPError as e:
         raise RedditError("Reddit не обменял код на токен (HTTP %s)" % e.code)
