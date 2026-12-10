@@ -64,3 +64,18 @@ code { font-family: "SF Mono", Menlo, "DejaVu Sans Mono", monospace; font-size: 
 pre { background: var(--panel); padding: 3mm; border-radius: 6px; white-space: pre-wrap; font-size: 8.5pt; }
 pre code { background: none; padding: 0; }
 img { max-width: 100%; }
+
+/* figures: pictures and video frames from posts */
+.figs { display: grid; gap: 3mm; margin: 3mm 0 4mm; break-inside: avoid; }
+.figs.n1 { grid-template-columns: 1fr; }
+.figs.n2 { grid-template-columns: 1fr 1fr; }
+.figs.n3 { grid-template-columns: 1fr 1fr 1fr; }
+figure { margin: 0; break-inside: avoid; }
+figure img { display: block; width: 100%; max-height: 95mm; object-fit: contain;
+             background: var(--panel); border: 1px solid var(--line); border-radius: 6px; }
+.figs.n1 figure img { max-height: 105mm; }
+figure a { position: relative; display: block; }
+figure.video a::after { content: "▶ видео"; position: absolute; left: 2mm; top: 2mm;
+             background: rgba(20,22,28,.78); color: #fff; font-size: 8pt; font-weight: 600;
+             padding: .7mm 2.2mm; border-radius: 3mm; }
+figcaption { font-size: 8.5pt; color: var(--muted); margin-top: 1.2mm; line-height: 1.35; }

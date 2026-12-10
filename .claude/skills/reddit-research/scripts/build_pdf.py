@@ -182,7 +182,53 @@ def md_to_html(md):
     return "\n".join(out), toc
 
 
+FIG_LINE = re.compile(r'^\s*!\[([^\]]*)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)\s*$')
+
+
+def extract_figures(md):
+    """Lines that hold only an image become figures; consecutive ones form a gallery.
+
+    ![Подпись](media/a.jpg)                      -> figure with caption
+    ![Подпись](media/v-poster.jpg "media/v.mp4") -> figure linked to a video, with a ▶ badge
+    Several image lines in a row                 -> grid of 2 or 3 columns
+    """
+    lines, out, figs, i = md.split("\n"), [], [], 0
+    while i < len(lines):
+        if FIG_LINE.match(lines[i]):
+            group = []
+            while i < len(lines) and FIG_LINE.match(lines[i]):
+                group.append(FIG_LINE.match(lines[i]).groups()); i += 1
+            figs.append(group)
+            out += ["", "FIGBLOCK%dX" % (len(figs) - 1), ""]
+            continue
+        out.append(lines[i]); i += 1
+    return "\n".join(out), figs
+
+
+def render_figures(group):
+    n = len(group)
+    cls = "n1" if n == 1 else "n2" if n in (2, 4) else "n3"
+    parts = []
+    for cap, src, link in group:
+        img = '<img src="%s" alt="%s">' % (html.escape(src), html.escape(cap))
+        video = bool(link) and re.search(r"\.(mp4|mov|webm|m4v)$|youtu|vimeo|v\.redd\.it", link, re.I)
+        if link:
+            img = '<a href="%s">%s</a>' % (html.escape(link), img)
+        capt = "<figcaption>%s</figcaption>" % inline(html.escape(cap, quote=False)) if cap else ""
+        parts.append('<figure%s>%s%s</figure>' % (' class="video"' if video else "", img, capt))
+    return '<div class="figs %s">%s</div>' % (cls, "".join(parts))
+
+
 def convert(md):
+    md, figs = extract_figures(md)
+    body, toc = _convert(md)
+    for k, group in enumerate(figs):
+        token = "FIGBLOCK%dX" % k
+        body = body.replace("<p>%s</p>" % token, render_figures(group)).replace(token, render_figures(group))
+    return body, toc
+
+
+def _convert(md):
     try:
         import markdown  # type: ignore
         body = markdown.markdown(md, extensions=["tables", "fenced_code", "toc", "sane_lists"])
