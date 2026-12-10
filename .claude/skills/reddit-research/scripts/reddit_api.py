@@ -83,8 +83,8 @@ def load_credentials():
 # --------------------------------------------------------------------------- client
 
 class Reddit:
-    def __init__(self, allow_public=False, min_interval=MIN_INTERVAL):
-        self.creds = load_credentials()
+    def __init__(self, allow_public=True, force_public=False, min_interval=MIN_INTERVAL):
+        self.creds = {} if force_public else load_credentials()
         self.min_interval = min_interval
         self._last = 0.0
         self.token = None
@@ -96,8 +96,7 @@ class Reddit:
             self.mode = "oauth"
         elif allow_public:
             self.mode = "public"
-            log("! Нет ключей Reddit: работаю в публичном режиме (без аккаунта, "
-                "Reddit может отвечать 403/429).")
+            log("· Режим без аккаунта (публичный): ~10 запросов в минуту.")
         else:
             raise RedditError(
                 "Нет ключей Reddit. Положите их в %s (см. SETUP.md) или задайте "
@@ -601,7 +600,9 @@ def collect(r, plan, out_dir, max_chars=1500):
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Read-only Reddit client (reddit-research skill)")
     ap.add_argument("--public", action="store_true",
-                    help="allow working without credentials (public JSON, unreliable)")
+                    help="ignore saved credentials and read Reddit without an account")
+    ap.add_argument("--require-account", action="store_true",
+                    help="fail instead of falling back to no-account mode")
     ap.add_argument("--out", help="write JSON here instead of stdout")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
@@ -630,7 +631,7 @@ def main(argv=None):
         if a.cmd == "login":
             write_json(login(open_browser=not a.no_browser), a.out)
             return 0
-        r = Reddit(allow_public=a.public)
+        r = Reddit(allow_public=not a.require_account, force_public=a.public)
         if a.cmd == "whoami":
             res = r.whoami()
         elif a.cmd == "find-subs":
