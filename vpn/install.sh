@@ -222,6 +222,66 @@ start_xray() {
     || die "Xray не запустился (возможно, порт $PORT занят другой программой). Подробности: journalctl -u xray -n 50"
 }
 
+# Команда для проверки kill switch на телефоне: на время останавливает VPN-сервер.
+install_helpers() {
+  [ "$TEST_MODE" = 1 ] && return 0
+  cat >/usr/local/bin/vpn-killswitch-test <<'HELPER'
+#!/usr/bin/env bash
+# Проверка kill switch на телефоне: на время останавливает VPN-сервер, потом запускает его снова.
+# Пока сервер остановлен, интернета на телефоне не должно быть совсем.
+# Использование: vpn-killswitch-test [секунды, по умолчанию 60]
+set -u
+secs="${1:-60}"
+case "$secs" in ''|*[!0-9]*) echo "Использование: vpn-killswitch-test [секунды от 10 до 600]"; exit 1 ;; esac
+if [ "$secs" -lt 10 ] || [ "$secs" -gt 600 ]; then echo "Укажите от 10 до 600 секунд."; exit 1; fi
+[ "$(id -u)" -eq 0 ] || { echo "Нужны права root: sudo vpn-killswitch-test"; exit 1; }
+systemctl is-active --quiet xray || { echo "VPN-сервер сейчас не запущен. Запустите его: systemctl start xray"; exit 1; }
+
+timer="vpn-killswitch-restore-$$"
+restore() {
+  trap - EXIT INT TERM
+  systemctl start xray
+  systemctl stop "$timer.timer" >/dev/null 2>&1 || true
+  sleep 1
+  if systemctl is-active --quiet xray; then
+    printf '\nVPN-сервер снова работает. Телефон подключится сам за несколько секунд.\n'
+  else
+    printf '\nНЕ УДАЛОСЬ запустить VPN-сервер. Запустите вручную: systemctl start xray\n'
+  fi
+}
+# Сервер запускается обратно при любом завершении: по времени или по Ctrl+C.
+trap restore EXIT
+trap 'exit 130' INT TERM
+# Закрытое окно терминала проверку не прерывает: отсчёт идёт до конца, потом сервер запускается сам.
+# Так и бывает, если вы зашли на сервер с самого iPhone через этот VPN: окно отключится вместе с VPN.
+trap '' HUP PIPE
+
+cat <<EOF
+Проверка kill switch. VPN-сервер остановится на $secs секунд и потом запустится сам.
+
+На iPhone заранее откройте страницу-проверку и нажмите «Следить за утечками».
+Пока сервер остановлен, попробуйте открыть любой сайт или соцсеть.
+
+  Правильно:   интернета на телефоне нет совсем, в журнале страницы — «Нет связи».
+  Неправильно: сайты открываются или в журнале «УТЕЧКА» — телефон выходит в интернет напрямую.
+
+Ctrl+C — отменить. Начинаю через 10 секунд…
+EOF
+sleep 10
+
+# Страховка: даже если эту команду оборвут, systemd сам запустит сервер чуть позже срока.
+systemd-run --quiet --collect --on-active="$((secs + 20))s" --unit="$timer" \
+  systemctl start xray >/dev/null 2>&1 || true
+
+systemctl stop xray || exit 1
+for ((i = secs; i > 0; i--)); do
+  printf '\rVPN-сервер остановлен. До запуска: %3d с ' "$i" 2>/dev/null || true
+  sleep 1
+done
+HELPER
+  chmod 755 /usr/local/bin/vpn-killswitch-test
+}
+
 is_ipv4()    { [[ "$1" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; }
 is_private() { [[ "$1" =~ ^(10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.) ]]; }
 
@@ -279,6 +339,7 @@ print_result() {
   echo "  • Язык и регион → Регион: страна сервера${CC:+ ($CC)}"
   echo
   echo "Показать ссылку ещё раз:  cat $STATE_DIR/link.txt"
+  echo "Проверить kill switch:    vpn-killswitch-test   (сначала включите его в Hiddify — см. инструкцию)"
 }
 
 main() {
@@ -299,6 +360,7 @@ main() {
   write_config
   tune_system
   start_xray
+  install_helpers
   server_info
   print_result
 }

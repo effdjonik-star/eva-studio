@@ -30,6 +30,16 @@ li{display:grid;grid-template-columns:28px minmax(0,1fr);gap:10px;padding:14px 0
 li b{display:block}
 li p{margin:2px 0 0;color:var(--mute);font-size:15px}
 li p.fix{color:var(--ink)}
+h2{font-size:22px;line-height:1.15;margin:36px 0 6px;padding-top:14px;border-top:6px solid var(--ink)}
+code{font:14px ui-monospace,Menlo,monospace;background:var(--card);padding:1px 5px;border-radius:5px;overflow-wrap:anywhere}
+#watchState{margin-top:14px;font-size:15px;color:var(--mute)}
+#verdictW{margin-top:10px;padding:12px 14px;border-radius:12px;font-weight:700;color:#fff}
+#verdictW:empty{display:none}
+#verdictW.ok{background:var(--ok)}#verdictW.bad{background:var(--bad)}#verdictW.warn{background:var(--warn)}
+ol{list-style:none;padding:0;margin:10px 0 0}
+ol li{grid-template-columns:76px minmax(0,1fr);padding:9px 0;font-size:15px}
+ol time{color:var(--mute);font-variant-numeric:tabular-nums}
+ol .bad{color:var(--bad);font-weight:700}
 footer{margin-top:28px;font-size:13px;color:var(--mute)}
 </style>
 </head>
@@ -51,6 +61,15 @@ footer{margin-top:28px;font-size:13px;color:var(--mute)}
 <button id="again" type="button">Проверить ещё раз</button>
 
 <ul id="list"></ul>
+
+<section>
+<h2>Наблюдение за утечками</h2>
+<p class="sub">Проверка kill switch. Каждые 3 секунды страница смотрит, из какой страны телефон выходит в интернет, и записывает каждый случай, когда это была не нужная страна. Включите наблюдение и оборвите VPN: выключите и включите Wi-Fi, авиарежим или остановите сервер командой <code>vpn-killswitch-test</code>. Не сворачивайте страницу.</p>
+<button id="watchBtn" type="button">Следить за утечками</button>
+<div id="verdictW" role="status"></div>
+<div id="watchState" aria-live="polite"></div>
+<ol id="watchLog"></ol>
+</section>
 
 <footer>Данные об IP: ipapi.is, ipwho.is, geojs.io или ipapi.co (что ответит первым). Ссылку на VPN и ключи эта страница не видит.</footer>
 </main>
@@ -137,6 +156,7 @@ function webrtcIPs(ms = 4000) {
 }
 
 let gen = 0;   // номер текущей проверки: новая проверка отменяет предыдущую
+let lastGeo = null;   // результат последней полной проверки — эталон для наблюдения
 function draw(rows) {
   $("list").innerHTML = rows.map(r => `<li class="${r.cls}"><span class="dot" aria-hidden="true"></span><div><b>${esc(r.title)}</b>` +
     (r.text ? `<p>${esc(r.text)}</p>` : "") + (r.fix ? `<p class="fix">${esc(r.fix)}</p>` : "") + `</div></li>`).join("");
@@ -150,6 +170,7 @@ async function run() {
   const target = sel.value;
   const g = await geo();
   if (!live()) return;
+  lastGeo = g;
   if (!g) {
     $("where").textContent = "Не удалось проверить";
     row("bad", "Сервисы проверки IP не ответили", "Проверьте интернет и VPN, затем нажмите «Проверить ещё раз».");
@@ -231,7 +252,101 @@ async function run() {
   $("again").disabled = false;
 }
 
-sel.addEventListener("change", () => { try { store && store.setItem("vpncheck.target", sel.value); } catch (e) {} run(); });
+// ---------- Наблюдение за утечками (проверка kill switch) ----------
+const WATCH_MS = 3000;
+const W = { on: false, timer: 0, vpnIp: "", expected: "", key: "", checks: 0, leaks: 0, offline: 0, started: 0, log: [], lock: null };
+const ccCache = {};
+
+async function probe() {
+  // Лёгкий запрос без лимитов: отдаёт IP и страну одной строкой.
+  const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 2500);
+  try {
+    const r = await fetch("https://www.cloudflare.com/cdn-cgi/trace", { signal: ctl.signal, cache: "no-store" });
+    if (r.ok) {
+      const body = await r.text();
+      const ip = (/^ip=(.+)$/m.exec(body) || [])[1], cc = (/^loc=([A-Z]{2})$/m.exec(body) || [])[1];
+      if (ip) return { ip: ip.trim(), cc: cc || "" };
+    }
+  } catch (e) {} finally { clearTimeout(t); }
+  try {
+    const ip = (await j("https://api.ipify.org?format=json", 2500)).ip;
+    if (ip) {
+      if (!(ip in ccCache)) { const g = await geo(ip); if (g && g.cc) ccCache[ip] = g.cc; }
+      return { ip, cc: ccCache[ip] || "" };
+    }
+  } catch (e) {}
+  return null;   // ни один запрос не прошёл — интернета нет
+}
+
+function hhmmss(d) { return [d.getHours(), d.getMinutes(), d.getSeconds()].map(n => String(n).padStart(2, "0")).join(":"); }
+
+function drawWatch() {
+  $("watchBtn").textContent = W.on ? "Остановить наблюдение" : "Следить за утечками";
+  const v = $("verdictW");
+  if (W.leaks) { v.className = "bad"; v.textContent = `Утечек: ${W.leaks}. Телефон выходил в интернет мимо VPN — блокировка не сработала. Подробности в журнале ниже.`; }
+  else if (W.offline) { v.className = "ok"; v.textContent = "При обрыве интернет был заблокирован, утечек не было."; }
+  else { v.className = ""; v.textContent = ""; }
+  if (W.started) {
+    const sec = Math.floor((Date.now() - W.started) / 1000);
+    $("watchState").textContent = (W.on ? "Идёт наблюдение" : "Наблюдение остановлено") +
+      ` · ${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")} · проверок: ${W.checks} · утечек: ${W.leaks}` +
+      (W.on && !W.offline && !W.leaks ? ". Теперь оборвите VPN — здесь должна появиться запись «нет связи»." : "");
+  }
+  $("watchLog").innerHTML = W.log.map(e => `<li><time>${esc(e.t)}</time><span class="${e.cls}">${esc(e.text)}</span></li>`).join("");
+}
+
+function note(cls, text) { W.log.unshift({ t: hhmmss(new Date()), cls, text }); if (W.log.length > 60) W.log.length = 60; }
+
+async function tick() {
+  if (!W.on) return;
+  const p = await probe();
+  if (!W.on) return;
+  W.checks++;
+  let key, cls = "", text;
+  if (!p) { key = "offline"; text = "Нет связи — интернет заблокирован"; }
+  else if (p.ip === W.vpnIp || (p.cc && p.cc === W.expected)) { key = "ok:" + p.ip; text = `Через VPN: ${cname(p.cc || W.expected)} · ${p.ip}`; }
+  else if (!p.cc) { key = "unknown:" + p.ip; cls = "bad"; text = `Другой IP, страну определить не удалось · ${p.ip}`; }
+  else { key = "leak:" + p.ip; cls = "bad"; text = `УТЕЧКА: ${cname(p.cc)} · ${p.ip}`; }
+  if (key !== W.key) {   // записываем только изменения состояния
+    W.key = key;
+    if (key === "offline") W.offline++;
+    if (cls === "bad") W.leaks++;
+    note(cls, text);
+  }
+  drawWatch();
+  W.timer = setTimeout(tick, WATCH_MS);
+}
+
+async function wakeLock() { try { if (W.on && navigator.wakeLock) W.lock = await navigator.wakeLock.request("screen"); } catch (e) {} }
+
+function startWatch() {
+  const target = sel.value;
+  if (!lastGeo) { $("watchState").textContent = "Сначала дождитесь результата проверки выше."; return; }
+  if (target && lastGeo.cc !== target) {
+    $("watchState").textContent = `Сейчас страна по IP — ${cname(lastGeo.cc)}, а нужна ${cname(target)}. Сначала включите VPN и нажмите «Проверить ещё раз».`;
+    return;
+  }
+  Object.assign(W, { on: true, vpnIp: lastGeo.ip, expected: target || lastGeo.cc, key: "", checks: 0, leaks: 0, offline: 0, started: Date.now(), log: [] });
+  note("", `Наблюдение начато. Эталон: ${cname(W.expected)} · ${W.vpnIp}`);
+  wakeLock();   // не даём экрану погаснуть: в фоне браузер останавливает проверки
+  drawWatch(); tick();
+}
+
+function stopWatch() {
+  W.on = false; clearTimeout(W.timer);
+  try { W.lock && W.lock.release(); } catch (e) {} W.lock = null;
+  note("", "Наблюдение остановлено.");
+  drawWatch();
+}
+
+$("watchBtn").addEventListener("click", () => (W.on ? stopWatch() : startWatch()));
+document.addEventListener("visibilitychange", () => {
+  if (!W.on) return;
+  if (document.hidden) { note("", "Страница свёрнута — пока она не на экране, наблюдение не идёт."); drawWatch(); }
+  else wakeLock();
+});
+
+sel.addEventListener("change", () => { try { store && store.setItem("vpncheck.target", sel.value); } catch (e) {} if (W.on) stopWatch(); run(); });
 $("again").addEventListener("click", run);
 run();
 }
