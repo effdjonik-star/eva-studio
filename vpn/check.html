@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Что видят соцсети</title>
+<meta name="robots" content="noindex">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0e0e0e);--ink:light-dark(#111,#f2f2f2);--mute:light-dark(#666,#a0a0a0);--line:light-dark(#e3e3e3,#2a2a2a);--ok:#12805c;--warn:#b26b00;--bad:#e4002b;--card:light-dark(#f6f6f6,#181818)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+main{max-width:640px;margin:0 auto;padding:20px 16px 48px}
+header{border-top:6px solid var(--ink);padding-top:14px}
+h1{font-size:34px;line-height:1.05;margin:0 0 6px;letter-spacing:-.02em}
+.sub{color:var(--mute);margin:0 0 18px}
+#seen{background:var(--card);border-radius:14px;padding:18px;margin-bottom:18px}
+#seen .k{color:var(--mute);font-size:14px}
+#seen .v{font-size:30px;font-weight:800;line-height:1.1;margin:4px 0}
+#seen .d{font-size:14px;color:var(--mute);overflow-wrap:anywhere}
+#verdict{font-weight:700;font-size:18px;margin:0 0 12px}
+label{display:block;font-size:14px;color:var(--mute);margin-bottom:6px}
+select,button{font:inherit;font-size:16px;min-height:44px;border-radius:10px}
+select{width:100%;padding:0 12px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+button{border:0;background:var(--ink);color:var(--bg);padding:0 18px;font-weight:700;width:100%;margin-top:14px}
+button:focus-visible,select:focus-visible{outline:3px solid #2f6fed;outline-offset:2px}
+ul{list-style:none;padding:0;margin:18px 0 0}
+li{display:grid;grid-template-columns:28px minmax(0,1fr);gap:10px;padding:14px 0;border-top:1px solid var(--line)}
+.dot{width:22px;height:22px;border-radius:50%;margin-top:2px;background:var(--line)}
+.ok .dot{background:var(--ok)}.warn .dot{background:var(--warn)}.bad .dot{background:var(--bad)}
+li b{display:block}
+li p{margin:2px 0 0;color:var(--mute);font-size:15px}
+li p.fix{color:var(--ink)}
+footer{margin-top:28px;font-size:13px;color:var(--mute)}
+</style>
+</head>
+<body>
+<main>
+<header>
+<h1>Что видят соцсети</h1>
+<p class="sub">Откройте эту страницу на iPhone с включённым VPN. Проверка идёт в вашем браузере, ничего никуда не сохраняется.</p>
+</header>
+
+<section id="seen" aria-live="polite">
+<div class="k">Ваш телефон сейчас выглядит как</div>
+<div class="v" id="where">Проверяю…</div>
+<div class="d" id="ipline"></div>
+</section>
+
+<label for="target">Нужная страна</label>
+<select id="target"></select>
+<button id="again" type="button">Проверить ещё раз</button>
+
+<ul id="list"></ul>
+
+<footer>Данные об IP: ipapi.is, ipwho.is или ipapi.co (что ответит первым). Ссылку на VPN и ключи эта страница не видит.</footer>
+</main>
+
+<script>
+{
+const C = {
+  US:["США",["en","es"]],GB:["Великобритания",["en"]],DE:["Германия",["de"]],FR:["Франция",["fr"]],NL:["Нидерланды",["nl","en"]],
+  ES:["Испания",["es","ca"]],IT:["Италия",["it"]],PL:["Польша",["pl"]],FI:["Финляндия",["fi","sv"]],SE:["Швеция",["sv"]],
+  NO:["Норвегия",["no","nb","nn"]],DK:["Дания",["da"]],CH:["Швейцария",["de","fr","it"]],AT:["Австрия",["de"]],BE:["Бельгия",["nl","fr","de"]],
+  CZ:["Чехия",["cs"]],PT:["Португалия",["pt"]],IE:["Ирландия",["en","ga"]],GR:["Греция",["el"]],CY:["Кипр",["el","tr","en"]],
+  LV:["Латвия",["lv"]],LT:["Литва",["lt"]],EE:["Эстония",["et"]],RO:["Румыния",["ro"]],BG:["Болгария",["bg"]],RS:["Сербия",["sr"]],
+  TR:["Турция",["tr"]],GE:["Грузия",["ka"]],AM:["Армения",["hy"]],KZ:["Казахстан",["kk","ru"]],UZ:["Узбекистан",["uz","ru"]],
+  AE:["ОАЭ",["ar","en"]],IL:["Израиль",["he","en"]],IN:["Индия",["hi","en"]],TH:["Таиланд",["th"]],VN:["Вьетнам",["vi"]],ID:["Индонезия",["id"]],
+  SG:["Сингапур",["en","zh","ms","ta"]],JP:["Япония",["ja"]],KR:["Южная Корея",["ko"]],HK:["Гонконг",["zh","en"]],TW:["Тайвань",["zh"]],
+  AU:["Австралия",["en"]],NZ:["Новая Зеландия",["en"]],CA:["Канада",["en","fr"]],MX:["Мексика",["es"]],BR:["Бразилия",["pt"]],AR:["Аргентина",["es"]],
+  RU:["Россия",["ru"]],BY:["Беларусь",["be","ru"]],UA:["Украина",["uk"]]
+};
+const DC = /hosting|host|cloud|data ?cent|server|vps|colo|hetzner|digitalocean|ovh|amazon|aws|google|microsoft|azure|linode|akamai|vultr|choopa|contabo|oracle|alibaba|tencent|scaleway|leaseweb|m247|aeza|timeweb|selectel|hostinger|ionos|netcup|kamatera|upcloud|g-?core|psychz|cogent|datacamp|packethub|stark|pq hosting|frantech|buyvm|racknerd|hostkey|firstbyte/i;
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const lname = l => { try { return new Intl.DisplayNames(["ru"], { type: "language" }).of(l) || l; } catch (e) { return l; } };
+const cname = cc => (C[cc] && C[cc][0]) || cc || "?";
+
+let store = null; try { store = window.localStorage; } catch (e) {}
+const sel = $("target");
+sel.innerHTML = '<option value="">— не выбрана —</option>' +
+  Object.entries(C).sort((a, b) => a[1][0].localeCompare(b[1][0], "ru")).map(([k, v]) => `<option value="${k}">${esc(v[0])}</option>`).join("");
+try { sel.value = (store && store.getItem("vpncheck.target")) || ""; } catch (e) {}
+
+async function j(url, ms = 8000) {
+  const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), ms);
+  try { const r = await fetch(url, { signal: ctl.signal, cache: "no-store" }); if (!r.ok) throw new Error(r.status); return await r.json(); }
+  finally { clearTimeout(t); }
+}
+
+async function geo(ip) {
+  try {
+    const d = await j("https://api.ipapi.is/" + (ip ? "?q=" + encodeURIComponent(ip) : ""));
+    if (d.ip) return { ip: d.ip, cc: d.location?.country_code, city: d.location?.city, tz: d.location?.timezone,
+      org: d.asn?.org || d.company?.name, dc: !!d.is_datacenter, mobile: !!d.is_mobile, src: "ipapi.is" };
+  } catch (e) {}
+  try {
+    const d = await j("https://ipwho.is/" + (ip ? encodeURIComponent(ip) : ""));
+    if (d.success !== false && d.ip) return { ip: d.ip, cc: d.country_code, city: d.city, tz: d.timezone?.id,
+      org: d.connection?.org || d.connection?.isp, dc: null, src: "ipwho.is" };
+  } catch (e) {}
+  try {
+    const d = await j("https://ipapi.co/" + (ip ? encodeURIComponent(ip) + "/" : "") + "json/");
+    if (d.ip && !d.error) return { ip: d.ip, cc: d.country_code, city: d.city, tz: d.timezone, org: d.org, dc: null, src: "ipapi.co" };
+  } catch (e) {}
+  return null;
+}
+
+function offset(tz) {
+  try {
+    const p = new Intl.DateTimeFormat("en-US", { timeZone: tz, timeZoneName: "longOffset" }).formatToParts(new Date());
+    return (p.find(x => x.type === "timeZoneName") || {}).value || null;
+  } catch (e) { return null; }
+}
+
+function webrtcIPs(ms = 4000) {
+  return new Promise(res => {
+    if (!window.RTCPeerConnection) return res(null);
+    const ips = new Set(); let pc;
+    try { pc = new RTCPeerConnection({ iceServers: [{ urls: "stun:stun.l.google.com:19302" }] }); } catch (e) { return res(null); }
+    const done = () => { try { pc.close(); } catch (e) {} res([...ips]); };
+    pc.onicecandidate = ev => {
+      if (!ev.candidate) return done();
+      const m = / ([0-9a-f.:]+) \d+ typ srflx/i.exec(ev.candidate.candidate);
+      if (m) ips.add(m[1]);
+    };
+    pc.createDataChannel("x");
+    pc.createOffer().then(o => pc.setLocalDescription(o)).catch(done);
+    setTimeout(done, ms);
+  });
+}
+
+const rows = [];
+function row(cls, title, text, fix) { rows.push({ cls, title, text, fix }); draw(); }
+function draw() {
+  $("list").innerHTML = rows.map(r => `<li class="${r.cls}"><span class="dot" aria-hidden="true"></span><div><b>${esc(r.title)}</b>` +
+    (r.text ? `<p>${esc(r.text)}</p>` : "") + (r.fix ? `<p class="fix">${esc(r.fix)}</p>` : "") + `</div></li>`).join("");
+}
+
+async function run() {
+  rows.length = 0; draw();
+  $("where").textContent = "Проверяю…"; $("ipline").textContent = ""; $("again").disabled = true;
+  const target = sel.value;
+  const g = await geo();
+  if (!g) {
+    $("where").textContent = "Не удалось проверить";
+    row("bad", "Сервисы проверки IP не ответили", "Проверьте интернет и VPN, затем нажмите «Проверить ещё раз».");
+    $("again").disabled = false; return;
+  }
+  $("where").textContent = cname(g.cc) + (g.city ? ", " + g.city : "");
+  $("ipline").textContent = `IP ${g.ip}${g.org ? " · " + g.org : ""}`;
+
+  // 1. Страна
+  if (!target) row("warn", "Нужная страна не выбрана", "Выберите её в списке выше, чтобы сравнить.");
+  else if (g.cc === target) row("ok", `Страна по IP: ${cname(g.cc)}`, "Совпадает с нужной.");
+  else row("bad", `Страна по IP: ${cname(g.cc)}, а нужна ${cname(target)}`, "VPN выключен или подключён не тот сервер.",
+    "Откройте Hiddify и нажмите кнопку подключения, затем проверьте ещё раз.");
+
+  // 2. Тип IP
+  const dc = g.dc === null ? DC.test(g.org || "") : g.dc;
+  if (g.mobile) row("ok", "Тип IP: мобильный", "Выглядит как обычный телефон.");
+  else if (dc) row("warn", "Тип IP: хостинг (датацентр)", "Соцсети могут понять, что это сервер. Обычно всё работает, но возможны лишние проверки и капчи.",
+    "Чтобы выглядеть как обычный дом, нужен выход через домашний интернет в этой стране (см. инструкцию, раздел «Домашний IP»).");
+  else row("ok", "Тип IP: обычный провайдер", "Похоже на домашний интернет.");
+
+  // 3. Часовой пояс
+  const myTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  if (!g.tz) row("warn", `Часовой пояс телефона: ${myTz}`, "Не удалось узнать часовой пояс страны IP.");
+  else if (g.tz === myTz) row("ok", `Часовой пояс: ${myTz}`, "Совпадает со страной IP.");
+  else if (offset(g.tz) && offset(g.tz) === offset(myTz)) row("ok", `Часовой пояс: ${myTz}`, `Время совпадает с ${g.tz}.`);
+  else row("bad", `Часовой пояс телефона ${myTz}, а у IP — ${g.tz}`, "Такое несовпадение заметно соцсетям.",
+    `Настройки → Основные → Дата и время → выключите «Автоматически» → Часовой пояс: ${g.tz.split("/").pop().replace(/_/g, " ")}.`);
+
+  // 4. Регион и язык
+  const langs = navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language];
+  const main = String(langs[0] || ""); const [lng, reg] = main.split("-");
+  const ccLangs = (C[g.cc] && C[g.cc][1]) || [];
+  if (reg && reg.toUpperCase() !== g.cc) row("bad", `Регион телефона: ${reg.toUpperCase()}, страна IP: ${g.cc}`, "Регион выдаёт, что телефон не из этой страны.",
+    `Настройки → Основные → Язык и регион → Регион: ${cname(g.cc)}.`);
+  else if (reg) row("ok", `Регион телефона: ${reg.toUpperCase()}`, "Совпадает со страной IP.");
+  if (!ccLangs.length || ccLangs.includes(lng)) row("ok", `Язык: ${main}`, "Обычен для этой страны.");
+  else row("warn", `Язык телефона: ${main}`, "Многие эмигранты пользуются родным языком, так что это допустимо. Но язык страны выглядит естественнее.",
+    `Чтобы убрать: Настройки → Основные → Язык и регион → добавьте ${lname(ccLangs[0])} первым в список.`);
+
+  // 5. IPv6 — частая утечка мимо VPN
+  let v6 = null; try { v6 = (await j("https://api6.ipify.org?format=json", 5000)).ip; } catch (e) {}
+  if (!v6 || v6 === g.ip) row("ok", "Утечки через IPv6 нет", "");
+  else {
+    const g6 = await geo(v6);
+    if (g6 && g6.cc === g.cc) row("ok", "IPv6 тоже идёт через нужную страну", v6);
+    else row("bad", `Утечка IPv6: ${g6 ? cname(g6.cc) : "другая страна"}`, `Часть трафика идёт мимо VPN (${v6}).`,
+      "В Hiddify: Настройки → включите «Отключить IPv6» (или IPv6 mode = disable) и переподключитесь.");
+  }
+
+  // 6. WebRTC
+  const rtc = await webrtcIPs();
+  if (rtc === null) row("ok", "WebRTC недоступен", "Утечки через него нет.");
+  else {
+    const other = rtc.filter(ip => ip !== g.ip && ip !== v6);
+    if (!other.length) row("ok", "Утечки через WebRTC нет", "");
+    else {
+      const go = await geo(other[0]);
+      if (go && go.cc === g.cc) row("ok", "WebRTC показывает ту же страну", other[0]);
+      else row("bad", `Утечка WebRTC: ${go ? cname(go.cc) : other[0]}`, "Браузер раскрывает другой IP.", "Проверьте, что в Hiddify включён режим VPN (не «Прокси»), и переподключитесь.");
+    }
+  }
+
+  const bad = rows.filter(r => r.cls === "bad").length, warn = rows.filter(r => r.cls === "warn").length;
+  rows.unshift({ cls: bad ? "bad" : warn ? "warn" : "ok",
+    title: bad ? `Нужно исправить: ${bad}` : warn ? "В целом хорошо, есть замечания" : "Всё совпадает",
+    text: bad ? "Пункты с красной точкой — ниже, с подсказкой, что нажать." : "" });
+  draw();
+  $("again").disabled = false;
+}
+
+sel.addEventListener("change", () => { try { store && store.setItem("vpncheck.target", sel.value); } catch (e) {} run(); });
+$("again").addEventListener("click", run);
+run();
+}
+</script>
+</body>
+</html>
