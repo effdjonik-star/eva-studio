@@ -167,13 +167,16 @@ async function run() {
   const myTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
   if (!g.tz) row("warn", `Часовой пояс телефона: ${myTz}`, "Не удалось узнать часовой пояс страны IP.");
   else if (g.tz === myTz) row("ok", `Часовой пояс: ${myTz}`, "Совпадает со страной IP.");
-  else if (offset(g.tz) && offset(g.tz) === offset(myTz)) row("ok", `Часовой пояс: ${myTz}`, `Время совпадает с ${g.tz}.`);
+  else if (offset(g.tz) && offset(g.tz) === offset(myTz)) row("warn", `Часовой пояс телефона ${myTz}, у IP — ${g.tz}`, "Время совпадает, но приложения видят и название пояса.",
+    `Для точного совпадения: Настройки → Основные → Дата и время → Часовой пояс: ${g.tz.split("/").pop().replace(/_/g, " ")}.`);
   else row("bad", `Часовой пояс телефона ${myTz}, а у IP — ${g.tz}`, "Такое несовпадение заметно соцсетям.",
     `Настройки → Основные → Дата и время → выключите «Автоматически» → Часовой пояс: ${g.tz.split("/").pop().replace(/_/g, " ")}.`);
 
   // 4. Регион и язык
   const langs = navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language];
-  const main = String(langs[0] || ""); const [lng, reg] = main.split("-");
+  const main = String(langs[0] || "");
+  let lng = main.split("-")[0].toLowerCase(), reg = "";
+  try { const L = new Intl.Locale(main); lng = L.language; reg = L.region || ""; } catch (e) { const m = /-([A-Za-z]{2})(?:-|$)/.exec(main); reg = m ? m[1] : ""; }
   const ccLangs = (C[g.cc] && C[g.cc][1]) || [];
   if (reg && reg.toUpperCase() !== g.cc) row("bad", `Регион телефона: ${reg.toUpperCase()}, страна IP: ${g.cc}`, "Регион выдаёт, что телефон не из этой страны.",
     `Настройки → Основные → Язык и регион → Регион: ${cname(g.cc)}.`);
@@ -189,7 +192,7 @@ async function run() {
     const g6 = await geo(v6);
     if (g6 && g6.cc === g.cc) row("ok", "IPv6 тоже идёт через нужную страну", v6);
     else row("bad", `Утечка IPv6: ${g6 ? cname(g6.cc) : "другая страна"}`, `Часть трафика идёт мимо VPN (${v6}).`,
-      "В Hiddify: Настройки → включите «Отключить IPv6» (или IPv6 mode = disable) и переподключитесь.");
+      "В настройках Hiddify найдите параметр IPv6 и выберите вариант «только IPv4» (или отключите IPv6), затем переподключитесь.");
   }
 
   // 6. WebRTC

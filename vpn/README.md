@@ -55,7 +55,7 @@ sudo cat /usr/local/etc/xray/link.txt
 3. Настройки Hiddify (один раз):
    - **Регион** → «Другой» (чтобы весь трафик шёл через сервер);
    - **Режим** → VPN (не «Прокси»);
-   - **IPv6** → отключить (иначе возможна утечка мимо VPN).
+   - **IPv6** → вариант «только IPv4» / отключить (иначе возможна утечка мимо VPN; страница-проверка покажет, если она есть).
 4. Нажмите большую кнопку подключения. iOS попросит разрешить добавление VPN — разрешите.
 
 Дальше каждый день — только эта кнопка.
@@ -112,7 +112,7 @@ https://effdjonik-star.github.io/eva-studio/vpn/check.html
   ```
 
   ```bash
-  curl -fsSL https://raw.githubusercontent.com/effdjonik-star/eva-studio/main/vpn/install.sh | sudo SNI=www.apple.com bash
+  curl -fsSL https://raw.githubusercontent.com/effdjonik-star/eva-studio/main/vpn/install.sh | sudo SNI=www.google.com bash
   ```
 
 - **Статус сервера**: `systemctl status xray`, журнал: `journalctl -u xray -n 50`.

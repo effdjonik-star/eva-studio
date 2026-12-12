@@ -5,11 +5,11 @@
 # Ссылка ещё раз: curl -fsSL https://raw.githubusercontent.com/effdjonik-star/eva-studio/main/vpn/install.sh | sudo bash -s show
 #
 # Повторный запуск безопасен: ключи сохраняются, ссылка для телефона не меняется.
-# Настройки (необязательно): SNI=сайт-маскировка (по умолчанию www.microsoft.com), PORT=443.
+# Настройки (необязательно): SNI=сайт-маскировка (по умолчанию dl.google.com), PORT=443.
 
 set -euo pipefail
 
-SNI="${SNI:-www.microsoft.com}"
+SNI="${SNI:-dl.google.com}"
 PORT="${PORT:-443}"
 STATE_DIR="${STATE_DIR:-/usr/local/etc/xray}"
 STATE="$STATE_DIR/vpn-client.env"
@@ -30,8 +30,9 @@ install_packages() {
   [ "$TEST_MODE" = 1 ] && return
   say "Устанавливаю пакеты"
   export DEBIAN_FRONTEND=noninteractive
-  apt-get update -qq
-  apt-get install -y -qq curl ca-certificates openssl qrencode >/dev/null
+  # </dev/null: при запуске через «curl | bash» программы не должны читать stdin
+  apt-get update -qq </dev/null || die "apt-get update не сработал."
+  apt-get install -y -qq curl ca-certificates openssl qrencode </dev/null >/dev/null || die "не удалось установить пакеты."
 }
 
 install_xray() {
@@ -41,7 +42,13 @@ install_xray() {
     return
   fi
   say "Устанавливаю Xray (официальный установщик XTLS/Xray-install)"
-  bash -c "$(curl -fsSL https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install
+  local inst
+  inst="$(mktemp)"
+  curl -fsSL -o "$inst" https://raw.githubusercontent.com/XTLS/Xray-install/main/install-release.sh \
+    || die "не удалось скачать установщик Xray (проверьте интернет на сервере)."
+  bash "$inst" install </dev/null || die "установщик Xray завершился с ошибкой (см. сообщения выше)."
+  rm -f "$inst"
+  [ -x "$XRAY_BIN" ] || die "Xray не установился: нет файла $XRAY_BIN."
 }
 
 make_keys() {
@@ -113,7 +120,13 @@ write_config() {
   }
 }
 EOF
-  chmod 644 "$CONFIG"   # Xray работает от пользователя nobody и должен читать файл
+  # Служба Xray работает не от root (пользователь xray в новых установках, nobody в старых):
+  # она должна читать config.json, а ключи для телефона (vpn-client.env, link.txt) — только root.
+  if getent group xray >/dev/null; then
+    chgrp xray "$STATE_DIR" "$CONFIG"; chmod 750 "$STATE_DIR"; chmod 640 "$CONFIG"
+  else
+    chmod 755 "$STATE_DIR"; chmod 644 "$CONFIG"
+  fi
   "$XRAY_BIN" run -test -c "$CONFIG" >/dev/null || die "Xray не принял настройки ($CONFIG)."
 }
 
@@ -173,7 +186,8 @@ print_result() {
   fi
   echo
   echo "На iPhone поставьте вручную (Настройки → Основные):"
-  echo "  • Дата и время → «Автоматически» выкл → часовой пояс: ${TZ_NAME:-город страны сервера}"
+  local city="${TZ_NAME##*/}"; city="${city//_/ }"
+  echo "  • Дата и время → «Автоматически» выкл → Часовой пояс → в поиске: ${city:-город страны сервера}${TZ_NAME:+ ($TZ_NAME)}"
   echo "  • Язык и регион → Регион: страна ${CC:-сервера}"
   echo
   echo "Показать ссылку ещё раз:  sudo cat $STATE_DIR/link.txt"
