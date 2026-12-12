@@ -1,54 +1,114 @@
 #!/usr/bin/env bash
 # Свой VPN-сервер (Xray, VLESS + Reality) на чистом VPS с Ubuntu или Debian.
 #
-# Установка:      curl -fsSL https://raw.githubusercontent.com/effdjonik-star/eva-studio/main/vpn/install.sh | sudo bash
-# Ссылка ещё раз: curl -fsSL https://raw.githubusercontent.com/effdjonik-star/eva-studio/main/vpn/install.sh | sudo bash -s show
+# Установка (под root):
+#   curl -fsSL https://raw.githubusercontent.com/effdjonik-star/eva-studio/main/vpn/install.sh | bash
+# Если вы вошли не под root, замените в конце «bash» на «sudo bash».
 #
 # Повторный запуск безопасен: ключи сохраняются, ссылка для телефона не меняется.
-# Настройки (необязательно): SNI=сайт-маскировка (по умолчанию dl.google.com), PORT=443.
+# Показать ссылку ещё раз: cat /usr/local/etc/xray/link.txt
+#
+# Необязательные настройки (переменные перед «bash»):
+#   SNI=www.google.com   сайт-маскировка (по умолчанию dl.google.com); при смене ссылка меняется
+#   PORT=443             порт сервера
+#   SERVER_IP=1.2.3.4    публичный IP, если скрипт определил его неверно
+#   XRAY_VERSION=v26.11.9  поставить конкретную версию Xray
 
 set -euo pipefail
 
+SNI_ENV="${SNI:-}"
+PORT_ENV="${PORT:-}"
 SNI="${SNI:-dl.google.com}"
 PORT="${PORT:-443}"
 STATE_DIR="${STATE_DIR:-/usr/local/etc/xray}"
 STATE="$STATE_DIR/vpn-client.env"
 CONFIG="$STATE_DIR/config.json"
 XRAY_BIN="${XRAY_BIN:-/usr/local/bin/xray}"
-TEST_MODE="${TEST_MODE:-0}"   # 1 = только собрать конфиг (для проверки скрипта), без apt/systemd
+XRAY_FALLBACK_VERSION="v26.11.9"   # проверенная версия на случай, если не удалось узнать последнюю
+TEST_MODE="${TEST_MODE:-0}"        # 1 = только собрать конфиг (для проверки скрипта), без apt/systemd
+LINK_CHANGED=0
+IP_GUESSED=0
 
 say()  { printf '\n\033[1;36m== %s\033[0m\n' "$*"; }
+warn() { printf '\033[1;33mВнимание: %s\033[0m\n' "$*" >&2; }
 die()  { printf '\n\033[1;31mОшибка: %s\033[0m\n' "$*" >&2; exit 1; }
 
+check_settings() {
+  [[ "$SNI" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]] || die "SNI должен быть именем сайта, например www.google.com (получено: $SNI)."
+  [[ "$PORT" =~ ^[0-9]{1,5}$ ]] && [ "$PORT" -ge 1 ] && [ "$PORT" -le 65535 ] || die "PORT должен быть числом от 1 до 65535 (получено: $PORT)."
+}
+
 need_root() {
-  [ "$TEST_MODE" = 1 ] && return
-  [ "$(id -u)" -eq 0 ] || die "запустите через sudo (или под root)."
+  [ "$TEST_MODE" = 1 ] && return 0
+  [ "$(id -u)" -eq 0 ] || die "нужны права root: замените в конце команды «bash» на «sudo bash»."
   command -v apt-get >/dev/null || die "нужен Ubuntu или Debian (не найден apt-get)."
+  command -v systemctl >/dev/null || die "нужна система с systemd (обычный Ubuntu или Debian)."
+}
+
+# В первые минуты после создания сервера apt часто занят автообновлением — ждём и повторяем.
+apt_retry() {
+  local i
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+    # </dev/null: при запуске через «curl | bash» программы не должны читать stdin (там сам скрипт)
+    if "$@" </dev/null; then return 0; fi
+    echo "apt занят или недоступен, жду 10 секунд (попытка $i из 12)…" >&2
+    sleep 10
+  done
+  return 1
 }
 
 install_packages() {
-  [ "$TEST_MODE" = 1 ] && return
+  [ "$TEST_MODE" = 1 ] && return 0
   say "Устанавливаю пакеты"
-  export DEBIAN_FRONTEND=noninteractive
-  # </dev/null: при запуске через «curl | bash» программы не должны читать stdin
-  apt-get update -qq </dev/null || die "apt-get update не сработал."
-  apt-get install -y -qq curl ca-certificates openssl qrencode </dev/null >/dev/null || die "не удалось установить пакеты."
+  export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a
+  apt_retry apt-get -o DPkg::Lock::Timeout=60 update -qq \
+    || warn "apt-get update завершился с ошибкой — пробую установить пакеты как есть."
+  apt_retry apt-get -o DPkg::Lock::Timeout=60 install -y -qq curl ca-certificates openssl qrencode unzip >/dev/null \
+    || die "не удалось установить пакеты (см. сообщения apt выше)."
 }
 
 install_xray() {
-  [ "$TEST_MODE" = 1 ] && return
-  if [ -x "$XRAY_BIN" ]; then
-    say "Xray уже установлен: $("$XRAY_BIN" version | head -1)"
-    return
+  [ "$TEST_MODE" = 1 ] && return 0
+  if [ -x "$XRAY_BIN" ] && [ -f /etc/systemd/system/xray.service ]; then
+    say "Xray уже установлен: $("$XRAY_BIN" version | sed -n 1p)"
+    return 0
   fi
   say "Устанавливаю Xray (официальный установщик XTLS/Xray-install)"
   local inst
   inst="$(mktemp)"
   curl -fsSL -o "$inst" https://raw.githubusercontent.com/XTLS/Xray-install/main/install-release.sh \
     || die "не удалось скачать установщик Xray (проверьте интернет на сервере)."
-  bash "$inst" install </dev/null || die "установщик Xray завершился с ошибкой (см. сообщения выше)."
+  # Подробный вывод установщика — в журнал; на экран он попадает только при ошибке.
+  local log=/var/log/xray-install.log
+  : >"$log"
+  if [ -n "${XRAY_VERSION:-}" ]; then
+    bash "$inst" install --version "$XRAY_VERSION" </dev/null >>"$log" 2>&1 \
+      || { cat "$log" >&2; die "установщик Xray завершился с ошибкой (см. сообщения выше)."; }
+  elif ! bash "$inst" install </dev/null >>"$log" 2>&1; then
+    # Чаще всего это api.github.com не отдал номер последней версии (лимит запросов или блокировка).
+    warn "не удалось узнать последнюю версию Xray — ставлю проверенную $XRAY_FALLBACK_VERSION."
+    bash "$inst" install --version "$XRAY_FALLBACK_VERSION" </dev/null >>"$log" 2>&1 \
+      || { cat "$log" >&2; die "установщик Xray завершился с ошибкой (см. сообщения выше)."; }
+  fi
   rm -f "$inst"
   [ -x "$XRAY_BIN" ] || die "Xray не установился: нет файла $XRAY_BIN."
+  [ -f /etc/systemd/system/xray.service ] || die "Xray не установился: нет службы xray.service."
+}
+
+save_state() {
+  mkdir -p "$STATE_DIR"
+  # Ключи читает только root.
+  ( umask 077
+    cat >"$STATE" <<EOF
+UUID='$UUID'
+PRIVATE_KEY='$PRIVATE_KEY'
+PUBLIC_KEY='$PUBLIC_KEY'
+SHORT_ID='$SHORT_ID'
+SNI='$SNI'
+PORT='$PORT'
+EOF
+  )
+  chmod 600 "$STATE"
 }
 
 make_keys() {
@@ -56,7 +116,14 @@ make_keys() {
     say "Беру сохранённые ключи из $STATE"
     # shellcheck disable=SC1090
     . "$STATE"
-    return
+    # Явно заданные SNI/PORT при повторном запуске: ключи те же, меняется только ссылка.
+    if { [ -n "$SNI_ENV" ] && [ "$SNI_ENV" != "$SNI" ]; } || { [ -n "$PORT_ENV" ] && [ "$PORT_ENV" != "$PORT" ]; }; then
+      SNI="${SNI_ENV:-$SNI}"
+      PORT="${PORT_ENV:-$PORT}"
+      save_state
+      LINK_CHANGED=1
+    fi
+    return 0
   fi
   say "Создаю ключи"
   UUID="$("$XRAY_BIN" uuid)"
@@ -65,18 +132,9 @@ make_keys() {
   # Старые версии Xray: "Private key:/Public key:", новые: "PrivateKey:/Password (PublicKey):"
   PRIVATE_KEY="$(printf '%s\n' "$out" | awk -F': *' 'tolower($1) ~ /^private ?key$/ {print $2; exit}')"
   PUBLIC_KEY="$(printf '%s\n' "$out" | awk -F': *' 'tolower($1) ~ /^(public ?key|password)/ {print $2; exit}')"
-  [ -n "$PRIVATE_KEY" ] && [ -n "$PUBLIC_KEY" ] || die "не удалось прочитать ключи из 'xray x25519': $out"
+  [ -n "$UUID" ] && [ -n "$PRIVATE_KEY" ] && [ -n "$PUBLIC_KEY" ] || die "не удалось прочитать ключи из 'xray x25519': $out"
   SHORT_ID="$(openssl rand -hex 8)"
-  mkdir -p "$STATE_DIR"
-  umask 077
-  cat >"$STATE" <<EOF
-UUID='$UUID'
-PRIVATE_KEY='$PRIVATE_KEY'
-PUBLIC_KEY='$PUBLIC_KEY'
-SHORT_ID='$SHORT_ID'
-SNI='$SNI'
-PORT='$PORT'
-EOF
+  save_state
 }
 
 write_config() {
@@ -127,73 +185,104 @@ EOF
   else
     chmod 755 "$STATE_DIR"; chmod 644 "$CONFIG"
   fi
+  if [ "$TEST_MODE" != 1 ]; then
+    # Проверяем по-настоящему: может ли пользователь службы прочитать файл.
+    local svc_user
+    svc_user="$(systemctl show -p User --value xray 2>/dev/null || true)"
+    if [ -n "$svc_user" ] && [ "$svc_user" != root ] && command -v runuser >/dev/null \
+       && ! runuser -u "$svc_user" -- test -r "$CONFIG"; then
+      chmod 755 "$STATE_DIR"; chmod 644 "$CONFIG"
+    fi
+  fi
   "$XRAY_BIN" run -test -c "$CONFIG" >/dev/null || die "Xray не принял настройки ($CONFIG)."
 }
 
 tune_system() {
-  [ "$TEST_MODE" = 1 ] && return
+  [ "$TEST_MODE" = 1 ] && return 0
   say "Включаю BBR (быстрее на плохих каналах) и открываю порт $PORT"
   cat >/etc/sysctl.d/99-vpn-bbr.conf <<EOF
 net.core.default_qdisc=fq
 net.ipv4.tcp_congestion_control=bbr
 EOF
+  chmod 644 /etc/sysctl.d/99-vpn-bbr.conf
   sysctl --system >/dev/null 2>&1 || true
-  if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
-    ufw allow "$PORT"/tcp >/dev/null
+  # Без «grep -q»: с pipefail он может оборвать ufw и дать ложный отказ. LC_ALL=C — ответ на английском.
+  if command -v ufw >/dev/null && LC_ALL=C ufw status 2>/dev/null | grep "Status: active" >/dev/null; then
+    ufw allow "$PORT"/tcp >/dev/null || warn "не удалось открыть порт $PORT в ufw — откройте вручную: ufw allow $PORT/tcp"
   fi
 }
 
 start_xray() {
-  [ "$TEST_MODE" = 1 ] && return
+  [ "$TEST_MODE" = 1 ] && return 0
   say "Запускаю Xray"
   systemctl enable xray >/dev/null 2>&1 || true
-  systemctl restart xray
-  sleep 1
-  systemctl is-active --quiet xray || die "Xray не запустился. Подробности: journalctl -u xray -n 50"
+  systemctl restart xray || die "не удалось запустить службу xray. Подробности: journalctl -u xray -n 50"
+  sleep 2
+  systemctl is-active --quiet xray \
+    || die "Xray не запустился (возможно, порт $PORT занят другой программой). Подробности: journalctl -u xray -n 50"
 }
 
+is_ipv4()    { [[ "$1" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; }
+is_private() { [[ "$1" =~ ^(10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.) ]]; }
+
 server_info() {
+  CC=""; TZ_NAME=""; ORG=""
   if [ "$TEST_MODE" = 1 ]; then
-    IP="203.0.113.10"; CC="DE"; TZ_NAME="Europe/Berlin"; ORG="test"; return
+    IP="${SERVER_IP:-203.0.113.10}"; CC="DE"; TZ_NAME="Europe/Berlin"; ORG="test"; return 0
   fi
-  IP="$(curl -4 -fsS -m 10 https://api.ipify.org || curl -4 -fsS -m 10 https://ifconfig.me || true)"
-  [ -n "$IP" ] || die "не удалось узнать внешний IP сервера."
+  IP="${SERVER_IP:-}"
+  if [ -z "$IP" ]; then
+    IP="$(curl -4 -fsS -m 10 https://api.ipify.org 2>/dev/null || true)"
+    is_ipv4 "$IP" || IP="$(curl -4 -fsS -m 10 https://ifconfig.me/ip 2>/dev/null || true)"
+    if ! is_ipv4 "$IP"; then
+      # Внешние сервисы не ответили — берём адрес сетевого интерфейса.
+      IP="$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | sed -n 1p || true)"
+      IP_GUESSED=1
+    fi
+  fi
+  is_ipv4 "$IP" || die "не удалось узнать IP сервера. Укажите его сами: добавьте SERVER_IP=ваш.IP перед «bash»."
   local geo
-  geo="$(curl -fsS -m 10 "https://ipinfo.io/$IP/json" || true)"
-  CC="$(printf '%s' "$geo" | sed -n 's/.*"country": *"\([A-Z]*\)".*/\1/p' | head -1)"
-  TZ_NAME="$(printf '%s' "$geo" | sed -n 's/.*"timezone": *"\([^"]*\)".*/\1/p' | head -1)"
-  ORG="$(printf '%s' "$geo" | sed -n 's/.*"org": *"\([^"]*\)".*/\1/p' | head -1)"
+  geo="$(curl -fsS -m 10 "https://ipinfo.io/$IP/json" 2>/dev/null || true)"
+  CC="$(printf '%s\n' "$geo" | sed -n 's|.*"country": *"\([A-Z][A-Z]\)".*|\1|p' | sed -n 1p)"
+  TZ_NAME="$(printf '%s\n' "$geo" | sed -n 's|.*"timezone": *"\([A-Za-z0-9_+/-]*\)".*|\1|p' | sed -n 1p)"
+  ORG="$(printf '%s\n' "$geo" | sed -n 's|.*"org": *"\([A-Za-z0-9 .,&()_/-]*\)".*|\1|p' | sed -n 1p)"
 }
 
 print_result() {
   local name="VPN-${CC:-XX}"
   LINK="vless://$UUID@$IP:$PORT?encryption=none&flow=xtls-rprx-vision&security=reality&sni=$SNI&fp=chrome&pbk=$PUBLIC_KEY&sid=$SHORT_ID&type=tcp&headerType=none#$name"
-  umask 077
-  printf '%s\n' "$LINK" >"$STATE_DIR/link.txt"
-  if command -v qrencode >/dev/null; then
-    qrencode -o /root/vpn-qr.png -s 8 "$LINK" 2>/dev/null || true
-  fi
+  ( umask 077; printf '%s\n' "$LINK" >"$STATE_DIR/link.txt" )
+  chmod 600 "$STATE_DIR/link.txt"
 
-  say "Готово. Сервер: $IP, страна: ${CC:-?}${ORG:+, сеть: $ORG}"
+  say "Готово. Сервер: $IP, страна: ${CC:-не определена}${ORG:+, сеть: $ORG}"
+  if is_private "$IP" || [ "$IP_GUESSED" = 1 ]; then
+    warn "адрес $IP мог определиться неверно (внешние сервисы не ответили или это внутренний адрес)."
+    warn "Сверьте его с IP в панели хостинга. Если отличается — запустите ещё раз, добавив SERVER_IP=ваш.IP перед «bash»."
+  fi
+  if [ "$LINK_CHANGED" = 1 ]; then
+    warn "настройки изменились — старая ссылка больше не работает. Удалите прежний профиль в Hiddify и добавьте новый."
+  fi
   echo
   echo "Ссылка для Hiddify (скопируйте целиком, это ваш личный ключ — никому не отправляйте):"
   echo
   echo "$LINK"
   echo
   if command -v qrencode >/dev/null; then
-    echo "Или отсканируйте QR-код в Hiddify (кнопка «+» → «Сканировать QR-код»):"
-    qrencode -t ANSIUTF8 "$LINK"
+    echo "Или отсканируйте QR-код в Hiddify («+» → «Сканировать QR-код»)."
+    echo "Если код не помещается на экране — увеличьте окно или уменьшите шрифт и запустите: qrencode -t ANSIUTF8 \"\$(cat $STATE_DIR/link.txt)\""
+    qrencode -t ANSIUTF8 "$LINK" || true
   fi
   echo
   echo "На iPhone поставьте вручную (Настройки → Основные):"
   local city="${TZ_NAME##*/}"; city="${city//_/ }"
   echo "  • Дата и время → «Автоматически» выкл → Часовой пояс → в поиске: ${city:-город страны сервера}${TZ_NAME:+ ($TZ_NAME)}"
-  echo "  • Язык и регион → Регион: страна ${CC:-сервера}"
+  echo "  • Язык и регион → Регион: страна сервера${CC:+ ($CC)}"
   echo
-  echo "Показать ссылку ещё раз:  sudo cat $STATE_DIR/link.txt"
+  echo "Показать ссылку ещё раз:  cat $STATE_DIR/link.txt"
 }
 
 main() {
+  check_settings
   need_root
   if [ "${1:-}" = show ]; then
     [ -f "$STATE" ] || die "сервер ещё не установлен — запустите скрипт без 'show'."
@@ -201,11 +290,12 @@ main() {
     . "$STATE"
     server_info
     print_result
-    return
+    return 0
   fi
   install_packages
   install_xray
   make_keys
+  check_settings
   write_config
   tune_system
   start_xray

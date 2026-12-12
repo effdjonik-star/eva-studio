@@ -52,7 +52,7 @@ footer{margin-top:28px;font-size:13px;color:var(--mute)}
 
 <ul id="list"></ul>
 
-<footer>Данные об IP: ipapi.is, ipwho.is или ipapi.co (что ответит первым). Ссылку на VPN и ключи эта страница не видит.</footer>
+<footer>Данные об IP: ipapi.is, ipwho.is, geojs.io или ipapi.co (что ответит первым). Ссылку на VPN и ключи эта страница не видит.</footer>
 </main>
 
 <script>
@@ -69,7 +69,7 @@ const C = {
   AU:["Австралия",["en"]],NZ:["Новая Зеландия",["en"]],CA:["Канада",["en","fr"]],MX:["Мексика",["es"]],BR:["Бразилия",["pt"]],AR:["Аргентина",["es"]],
   RU:["Россия",["ru"]],BY:["Беларусь",["be","ru"]],UA:["Украина",["uk"]]
 };
-const DC = /hosting|host|cloud|data ?cent|server|vps|colo|hetzner|digitalocean|ovh|amazon|aws|google|microsoft|azure|linode|akamai|vultr|choopa|contabo|oracle|alibaba|tencent|scaleway|leaseweb|m247|aeza|timeweb|selectel|hostinger|ionos|netcup|kamatera|upcloud|g-?core|psychz|cogent|datacamp|packethub|stark|pq hosting|frantech|buyvm|racknerd|hostkey|firstbyte/i;
+const DC = /hosting|\bhost|cloud|data ?cent|datacamp|server|\bvps\b|colocation|colocrossing|hetzner|digital ?ocean|\bovh\b|amazon|\baws\b|google|microsoft|azure|linode|akamai|vultr|choopa|constant company|contabo|oracle|alibaba|tencent|scaleway|leaseweb|\bm247\b|aeza|timeweb|selectel|ionos|netcup|kamatera|upcloud|g-?core|psychz|cogent|packethub|stark industries|pq hosting|frantech|buyvm|racknerd|firstbyte/i;
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -89,18 +89,24 @@ async function j(url, ms = 8000) {
 }
 
 async function geo(ip) {
+  if (ip && !/^[0-9a-f.:]+$/i.test(ip)) return null;
+  const q = ip || "";
   try {
-    const d = await j("https://api.ipapi.is/" + (ip ? "?q=" + encodeURIComponent(ip) : ""));
+    const d = await j("https://api.ipapi.is/" + (q ? "?q=" + q : ""));
     if (d.ip) return { ip: d.ip, cc: d.location?.country_code, city: d.location?.city, tz: d.location?.timezone,
       org: d.asn?.org || d.company?.name, dc: !!d.is_datacenter, mobile: !!d.is_mobile, src: "ipapi.is" };
   } catch (e) {}
   try {
-    const d = await j("https://ipwho.is/" + (ip ? encodeURIComponent(ip) : ""));
+    const d = await j("https://ipwho.is/" + q);
     if (d.success !== false && d.ip) return { ip: d.ip, cc: d.country_code, city: d.city, tz: d.timezone?.id,
       org: d.connection?.org || d.connection?.isp, dc: null, src: "ipwho.is" };
   } catch (e) {}
   try {
-    const d = await j("https://ipapi.co/" + (ip ? encodeURIComponent(ip) + "/" : "") + "json/");
+    const d = await j("https://get.geojs.io/v1/ip/geo" + (q ? "/" + q : "") + ".json");
+    if (d.ip && d.country_code) return { ip: d.ip, cc: d.country_code, city: d.city, tz: d.timezone, org: d.organization_name, dc: null, src: "geojs.io" };
+  } catch (e) {}
+  try {
+    const d = await j("https://ipapi.co/" + (q ? q + "/" : "") + "json/");
     if (d.ip && !d.error) return { ip: d.ip, cc: d.country_code, city: d.city, tz: d.timezone, org: d.org, dc: null, src: "ipapi.co" };
   } catch (e) {}
   return null;
@@ -130,18 +136,20 @@ function webrtcIPs(ms = 4000) {
   });
 }
 
-const rows = [];
-function row(cls, title, text, fix) { rows.push({ cls, title, text, fix }); draw(); }
-function draw() {
+let gen = 0;   // номер текущей проверки: новая проверка отменяет предыдущую
+function draw(rows) {
   $("list").innerHTML = rows.map(r => `<li class="${r.cls}"><span class="dot" aria-hidden="true"></span><div><b>${esc(r.title)}</b>` +
     (r.text ? `<p>${esc(r.text)}</p>` : "") + (r.fix ? `<p class="fix">${esc(r.fix)}</p>` : "") + `</div></li>`).join("");
 }
 
 async function run() {
-  rows.length = 0; draw();
+  const my = ++gen, rows = [], live = () => my === gen;
+  const row = (cls, title, text, fix) => { rows.push({ cls, title, text, fix }); if (live()) draw(rows); };
+  draw(rows);
   $("where").textContent = "Проверяю…"; $("ipline").textContent = ""; $("again").disabled = true;
   const target = sel.value;
   const g = await geo();
+  if (!live()) return;
   if (!g) {
     $("where").textContent = "Не удалось проверить";
     row("bad", "Сервисы проверки IP не ответили", "Проверьте интернет и VPN, затем нажмите «Проверить ещё раз».");
@@ -178,18 +186,23 @@ async function run() {
   let lng = main.split("-")[0].toLowerCase(), reg = "";
   try { const L = new Intl.Locale(main); lng = L.language; reg = L.region || ""; } catch (e) { const m = /-([A-Za-z]{2})(?:-|$)/.exec(main); reg = m ? m[1] : ""; }
   const ccLangs = (C[g.cc] && C[g.cc][1]) || [];
-  if (reg && reg.toUpperCase() !== g.cc) row("bad", `Регион телефона: ${reg.toUpperCase()}, страна IP: ${g.cc}`, "Регион выдаёт, что телефон не из этой страны.",
-    `Настройки → Основные → Язык и регион → Регион: ${cname(g.cc)}.`);
-  else if (reg) row("ok", `Регион телефона: ${reg.toUpperCase()}`, "Совпадает со страной IP.");
+  // Safari передаёт сайтам регион неточно (часто просто «регион по умолчанию» для языка),
+  // а приложения соцсетей видят настройку телефона напрямую — поэтому это подсказка, а не ошибка.
+  if (reg && reg.toUpperCase() === g.cc) row("ok", `Регион (по данным браузера): ${reg.toUpperCase()}`, "Совпадает со страной IP.");
+  else row("warn", reg ? `Браузер сообщает регион ${reg.toUpperCase()}, страна IP — ${g.cc}` : "Регион телефона: браузер его не сообщает",
+    "Проверьте вручную — приложения соцсетей видят эту настройку напрямую.",
+    `Настройки → Основные → Язык и регион → Регион: ${cname(g.cc)}. Если там уже стоит эта страна — всё в порядке: браузер показывает регион неточно, и пункт может остаться жёлтым.`);
   if (!ccLangs.length || ccLangs.includes(lng)) row("ok", `Язык: ${main}`, "Обычен для этой страны.");
   else row("warn", `Язык телефона: ${main}`, "Многие эмигранты пользуются родным языком, так что это допустимо. Но язык страны выглядит естественнее.",
     `Чтобы убрать: Настройки → Основные → Язык и регион → добавьте ${lname(ccLangs[0])} первым в список.`);
 
   // 5. IPv6 — частая утечка мимо VPN
   let v6 = null; try { v6 = (await j("https://api6.ipify.org?format=json", 5000)).ip; } catch (e) {}
+  if (!live()) return;
   if (!v6 || v6 === g.ip) row("ok", "Утечки через IPv6 нет", "");
   else {
     const g6 = await geo(v6);
+    if (!live()) return;
     if (g6 && g6.cc === g.cc) row("ok", "IPv6 тоже идёт через нужную страну", v6);
     else row("bad", `Утечка IPv6: ${g6 ? cname(g6.cc) : "другая страна"}`, `Часть трафика идёт мимо VPN (${v6}).`,
       "В настройках Hiddify найдите параметр IPv6 и выберите вариант «только IPv4» (или отключите IPv6), затем переподключитесь.");
@@ -197,14 +210,16 @@ async function run() {
 
   // 6. WebRTC
   const rtc = await webrtcIPs();
+  if (!live()) return;
   if (rtc === null) row("ok", "WebRTC недоступен", "Утечки через него нет.");
   else {
     const other = rtc.filter(ip => ip !== g.ip && ip !== v6);
     if (!other.length) row("ok", "Утечки через WebRTC нет", "");
     else {
       const go = await geo(other[0]);
+      if (!live()) return;
       if (go && go.cc === g.cc) row("ok", "WebRTC показывает ту же страну", other[0]);
-      else row("bad", `Утечка WebRTC: ${go ? cname(go.cc) : other[0]}`, "Браузер раскрывает другой IP.", "Проверьте, что в Hiddify включён режим VPN (не «Прокси»), и переподключитесь.");
+      else row("bad", `Утечка WebRTC: ${go ? cname(go.cc) : other[0]}`, "Браузер раскрывает другой IP.", "Переподключите VPN и проверьте ещё раз. Если повторяется — в настройках Hiddify выберите режим работы «VPN» (если такой пункт есть).");
     }
   }
 
@@ -212,7 +227,7 @@ async function run() {
   rows.unshift({ cls: bad ? "bad" : warn ? "warn" : "ok",
     title: bad ? `Нужно исправить: ${bad}` : warn ? "В целом хорошо, есть замечания" : "Всё совпадает",
     text: bad ? "Пункты с красной точкой — ниже, с подсказкой, что нажать." : "" });
-  draw();
+  draw(rows);
   $("again").disabled = false;
 }
 
