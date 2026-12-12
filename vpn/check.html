@@ -328,6 +328,7 @@ function startWatch() {
   }
   Object.assign(W, { on: true, vpnIp: lastGeo.ip, expected: target || lastGeo.cc, key: "", checks: 0, leaks: 0, offline: 0, started: Date.now(), log: [] });
   note("", `Наблюдение начато. Эталон: ${cname(W.expected)} · ${W.vpnIp}`);
+  if (!navigator.wakeLock) note("", "Экран может погаснуть и остановить наблюдение — время от времени касайтесь его.");
   wakeLock();   // не даём экрану погаснуть: в фоне браузер останавливает проверки
   drawWatch(); tick();
 }

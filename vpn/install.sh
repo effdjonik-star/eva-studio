@@ -5,8 +5,14 @@
 #   curl -fsSL https://raw.githubusercontent.com/effdjonik-star/eva-studio/main/vpn/install.sh | bash
 # Если вы вошли не под root, замените в конце «bash» на «sudo bash».
 #
+# Или скопируйте на сервер файлы install.sh и check.html и запустите: bash install.sh
+#
 # Повторный запуск безопасен: ключи сохраняются, ссылка для телефона не меняется.
 # Показать ссылку ещё раз: cat /usr/local/etc/xray/link.txt
+#
+# Страница-проверка (check.html) ставится на сам сервер и открывается с телефона
+# только через этот VPN, по адресу http://IP-сервера/ — снаружи она не видна.
+# Файл берётся из папки со скриптом, а если его там нет — скачивается из репозитория.
 #
 # Необязательные настройки (переменные перед «bash»):
 #   SNI=www.google.com   сайт-маскировка (по умолчанию dl.google.com); при смене ссылка меняется
@@ -28,6 +34,12 @@ XRAY_FALLBACK_VERSION="v26.11.9"   # проверенная версия на с
 TEST_MODE="${TEST_MODE:-0}"        # 1 = только собрать конфиг (для проверки скрипта), без apt/systemd
 LINK_CHANGED=0
 IP_GUESSED=0
+CHECK_OK=0
+CHECK_DIR=/usr/local/share/vpn-check
+CHECK_LOCAL=127.0.0.1:18080        # страница-проверка слушает только внутри сервера
+CHECK_SRC_URL=https://raw.githubusercontent.com/effdjonik-star/eva-studio/main/vpn/check.html
+# Папка, из которой запущен скрипт (при запуске через «curl | bash» — текущая папка).
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-.}")" 2>/dev/null && pwd || true)"
 
 say()  { printf '\n\033[1;36m== %s\033[0m\n' "$*"; }
 warn() { printf '\033[1;33mВнимание: %s\033[0m\n' "$*" >&2; }
@@ -63,7 +75,7 @@ install_packages() {
   export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a
   apt_retry apt-get -o DPkg::Lock::Timeout=60 update -qq \
     || warn "apt-get update завершился с ошибкой — пробую установить пакеты как есть."
-  apt_retry apt-get -o DPkg::Lock::Timeout=60 install -y -qq curl ca-certificates openssl qrencode unzip >/dev/null \
+  apt_retry apt-get -o DPkg::Lock::Timeout=60 install -y -qq curl ca-certificates openssl qrencode unzip python3 >/dev/null \
     || die "не удалось установить пакеты (см. сообщения apt выше)."
 }
 
@@ -140,6 +152,10 @@ make_keys() {
 write_config() {
   say "Пишу настройки сервера в $CONFIG"
   mkdir -p "$STATE_DIR"
+  # Xray по умолчанию не выпускает клиентов VPN на внутренние адреса сервера. Страница-проверка —
+  # единственное исключение. В Xray 26.11 это правило называется finalRules, в более новых — firewall;
+  # каждая версия читает своё название, второе пропускает.
+  local allow="{ \"action\": \"allow\", \"network\": \"tcp\", \"ip\": [ \"${CHECK_LOCAL%%:*}\" ], \"port\": \"${CHECK_LOCAL##*:}\" }"
   cat >"$CONFIG" <<EOF
 {
   "log": { "loglevel": "warning" },
@@ -168,10 +184,20 @@ write_config() {
   ],
   "outbounds": [
     { "tag": "direct", "protocol": "freedom" },
+    {
+      "tag": "check",
+      "protocol": "freedom",
+      "settings": {
+        "redirect": "$CHECK_LOCAL",
+        "firewall": [ $allow ],
+        "finalRules": [ $allow ]
+      }
+    },
     { "tag": "block", "protocol": "blackhole" }
   ],
   "routing": {
     "rules": [
+      { "type": "field", "ip": [ "$IP" ], "port": "80", "network": "tcp", "outboundTag": "check" },
       { "type": "field", "ip": [ "geoip:private" ], "outboundTag": "block" },
       { "type": "field", "protocol": [ "bittorrent" ], "outboundTag": "block" }
     ]
@@ -282,6 +308,70 @@ HELPER
   chmod 755 /usr/local/bin/vpn-killswitch-test
 }
 
+# Страница-проверка на самом сервере. Слушает только 127.0.0.1; Xray отдаёт её клиентам VPN,
+# когда они открывают http://IP-сервера/ (правило "check" в config.json). Снаружи порт закрыт.
+install_check_page() {
+  CHECK_OK=0
+  if [ "$TEST_MODE" = 1 ]; then CHECK_OK=1; return 0; fi
+  say "Ставлю страницу-проверку"
+  local src="" tmp="" f
+  for f in "${CHECK_HTML:-}" "$SCRIPT_DIR/check.html" "$PWD/check.html"; do
+    if [ -n "$f" ] && [ -f "$f" ]; then src="$f"; break; fi
+  done
+  if [ -z "$src" ]; then
+    tmp="$(mktemp)"
+    if curl -fsSL -m 30 -o "$tmp" "$CHECK_SRC_URL" 2>/dev/null; then src="$tmp"; fi
+  fi
+  if [ -n "$src" ]; then
+    if grep 'id="watchBtn"' "$src" >/dev/null; then
+      install -d -m 755 "$CHECK_DIR"
+      install -m 644 "$src" "$CHECK_DIR/index.html"
+    else
+      warn "файл $src не похож на страницу-проверку — пропускаю его."
+    fi
+  fi
+  [ -z "$tmp" ] || rm -f "$tmp"
+  if [ ! -f "$CHECK_DIR/index.html" ]; then
+    warn "файл check.html не найден — страница-проверка не установлена (VPN при этом работает)."
+    warn "Положите check.html в одну папку с install.sh и запустите установку ещё раз."
+    return 0
+  fi
+  local py
+  py="$(command -v python3 || true)"
+  if [ -z "$py" ]; then
+    warn "на сервере нет python3 — страница-проверка не запущена (VPN при этом работает)."
+    return 0
+  fi
+  cat >/etc/systemd/system/vpn-check.service <<EOF
+[Unit]
+Description=VPN check page (local only, served to VPN clients by Xray)
+After=network.target
+
+[Service]
+ExecStart=$py -m http.server ${CHECK_LOCAL##*:} --bind ${CHECK_LOCAL%%:*} --directory $CHECK_DIR
+DynamicUser=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  chmod 644 /etc/systemd/system/vpn-check.service
+  systemctl daemon-reload || true
+  systemctl enable vpn-check >/dev/null 2>&1 || true
+  systemctl restart vpn-check || true
+  sleep 1
+  if systemctl is-active --quiet vpn-check; then
+    CHECK_OK=1
+  else
+    warn "страница-проверка не запустилась (VPN при этом работает). Подробности: journalctl -u vpn-check -n 20"
+  fi
+}
+
 is_ipv4()    { [[ "$1" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; }
 is_private() { [[ "$1" =~ ^(10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.) ]]; }
 
@@ -337,6 +427,14 @@ print_result() {
   local city="${TZ_NAME##*/}"; city="${city//_/ }"
   echo "  • Дата и время → «Автоматически» выкл → Часовой пояс → в поиске: ${city:-город страны сервера}${TZ_NAME:+ ($TZ_NAME)}"
   echo "  • Язык и регион → Регион: страна сервера${CC:+ ($CC)}"
+  if [ "$CHECK_OK" = 1 ]; then
+    echo
+    echo "Страница-проверка «что видят соцсети» — откройте на iPhone в Safari при включённом VPN:"
+    echo
+    echo "  http://$IP/"
+    echo
+    echo "  (открывается только через этот VPN; без VPN не откроется — так и задумано)"
+  fi
   echo
   echo "Показать ссылку ещё раз:  cat $STATE_DIR/link.txt"
   echo "Проверить kill switch:    vpn-killswitch-test   (сначала включите его в Hiddify — см. инструкцию)"
@@ -350,6 +448,7 @@ main() {
     # shellcheck disable=SC1090
     . "$STATE"
     server_info
+    if [ "$TEST_MODE" = 1 ] || systemctl is-active --quiet vpn-check 2>/dev/null; then CHECK_OK=1; fi
     print_result
     return 0
   fi
@@ -357,11 +456,12 @@ main() {
   install_xray
   make_keys
   check_settings
+  server_info          # IP сервера нужен в настройках: по нему открывается страница-проверка
   write_config
   tune_system
   start_xray
   install_helpers
-  server_info
+  install_check_page
   print_result
 }
 
