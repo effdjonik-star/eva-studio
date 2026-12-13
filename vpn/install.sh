@@ -495,10 +495,13 @@ print_result() {
     echo "  http://$IP/"
     echo
     echo "  (открывается только через этот VPN; без VPN не откроется — так и задумано)"
+    echo
+    echo "Профиль для sing-box (блокировка интернета при обрыве VPN): кнопка внизу этой страницы"
+    echo "или вручную в sing-box: Profiles → New Profile → Remote → http://$IP/sing-box.json"
   fi
   echo
   echo "Показать ссылку ещё раз:  cat $STATE_DIR/link.txt"
-  echo "Проверить kill switch:    vpn-killswitch-test   (сначала включите его в Hiddify — см. инструкцию)"
+  echo "Проверить kill switch:    vpn-killswitch-test   (сначала включите блокировку в sing-box — см. инструкцию)"
 }
 
 main() {
