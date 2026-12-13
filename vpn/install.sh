@@ -308,11 +308,69 @@ HELPER
   chmod 755 /usr/local/bin/vpn-killswitch-test
 }
 
+# Профиль для приложения sing-box (App Store): то же подключение, что и ссылка vless://.
+# Нужен ради системного kill switch iOS (Settings → Packet Tunnel → includeAllNetworks),
+# которого нет в Hiddify из App Store. Отдаётся со страницы-проверки, то есть только через VPN.
+write_singbox_profile() {
+  local out="$1"
+  ( umask 022
+    cat >"$out" <<EOF
+{
+  "log": { "level": "warn" },
+  "dns": {
+    "servers": [
+      { "tag": "dns-remote", "type": "tls", "server": "1.1.1.1", "detour": "proxy" }
+    ],
+    "strategy": "ipv4_only"
+  },
+  "inbounds": [
+    {
+      "type": "tun",
+      "tag": "tun-in",
+      "address": [ "172.19.0.1/30", "fdfe:dcba:9876::1/126" ],
+      "auto_route": true
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "vless",
+      "tag": "proxy",
+      "server": "$IP",
+      "server_port": $PORT,
+      "uuid": "$UUID",
+      "flow": "xtls-rprx-vision",
+      "tls": {
+        "enabled": true,
+        "server_name": "$SNI",
+        "utls": { "enabled": true, "fingerprint": "chrome" },
+        "reality": { "enabled": true, "public_key": "$PUBLIC_KEY", "short_id": "$SHORT_ID" }
+      }
+    },
+    { "type": "direct", "tag": "direct" }
+  ],
+  "route": {
+    "rules": [
+      { "action": "sniff" },
+      { "protocol": "dns", "action": "hijack-dns" },
+      { "ip_is_private": true, "outbound": "direct" }
+    ],
+    "final": "proxy",
+    "default_domain_resolver": "dns-remote",
+    "auto_detect_interface": true
+  }
+}
+EOF
+  )
+  chmod 644 "$out"
+}
+
 # Страница-проверка на самом сервере. Слушает только 127.0.0.1; Xray отдаёт её клиентам VPN,
 # когда они открывают http://IP-сервера/ (правило "check" в config.json). Снаружи порт закрыт.
 install_check_page() {
   CHECK_OK=0
-  if [ "$TEST_MODE" = 1 ]; then CHECK_OK=1; return 0; fi
+  if [ "$TEST_MODE" = 1 ]; then
+    CHECK_OK=1; write_singbox_profile "$STATE_DIR/sing-box.json"; return 0
+  fi
   say "Ставлю страницу-проверку"
   local src="" tmp="" f
   for f in "${CHECK_HTML:-}" "$SCRIPT_DIR/check.html" "$PWD/check.html"; do
@@ -331,6 +389,9 @@ install_check_page() {
     fi
   fi
   [ -z "$tmp" ] || rm -f "$tmp"
+  if [ -f "$CHECK_DIR/index.html" ]; then
+    write_singbox_profile "$CHECK_DIR/sing-box.json"
+  fi
   if [ ! -f "$CHECK_DIR/index.html" ]; then
     warn "файл check.html не найден — страница-проверка не установлена (VPN при этом работает)."
     warn "Положите check.html в одну папку с install.sh и запустите установку ещё раз."

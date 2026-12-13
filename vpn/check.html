@@ -40,6 +40,8 @@ ol{list-style:none;padding:0;margin:10px 0 0}
 ol li{grid-template-columns:76px minmax(0,1fr);padding:9px 0;font-size:15px}
 ol time{color:var(--mute);font-variant-numeric:tabular-nums}
 ol .bad{color:var(--bad);font-weight:700}
+a.btn{display:flex;align-items:center;justify-content:center;min-height:44px;border-radius:10px;background:var(--ink);color:var(--bg);font-weight:700;text-decoration:none;margin-top:14px;padding:0 18px;text-align:center}
+#sbBox ol{list-style:decimal;padding-left:22px}#sbBox ol li{display:list-item;padding:4px 0;border:0;font-size:15px}
 footer{margin-top:28px;font-size:13px;color:var(--mute)}
 </style>
 </head>
@@ -71,7 +73,20 @@ footer{margin-top:28px;font-size:13px;color:var(--mute)}
 <ol id="watchLog"></ol>
 </section>
 
-<footer>Данные об IP: ipapi.is, ipwho.is, geojs.io или ipapi.co (что ответит первым). Ссылку на VPN и ключи эта страница не видит.</footer>
+<section id="sbBox" hidden>
+<h2>Блокировка интернета при обрыве VPN</h2>
+<p class="sub">Через приложение sing-box: в нём есть системная блокировка iOS. Пока VPN не подключён, iPhone не выпускает в интернет ничего.</p>
+<ol>
+<li>Установите из App Store бесплатное приложение <strong>sing-box</strong>.</li>
+<li>Не выключая Hiddify, нажмите кнопку ниже и подтвердите добавление профиля.</li>
+<li>В sing-box: <strong>Settings → Packet Tunnel → includeAllNetworks</strong> — включить. Там же <strong>excludeLocalNetworks</strong> — включить, если нужны принтер или колонка. И включите <strong>Always On</strong>, чтобы VPN сам поднимался после смены сети и перезагрузки.</li>
+<li>Выключите VPN в Hiddify и включите в sing-box (вкладка Dashboard). Дальше пользуйтесь только sing-box.</li>
+<li>Снова откройте эту страницу и проверьте утечки кнопкой выше.</li>
+</ol>
+<a id="sbLink" class="btn" href="#">Добавить профиль в sing-box</a>
+</section>
+
+<footer>Данные об IP: ipapi.is, ipwho.is, geojs.io или ipapi.co (что ответит первым). Ключи от VPN эта страница никуда не отправляет.</footer>
 </main>
 
 <script>
@@ -346,6 +361,16 @@ document.addEventListener("visibilitychange", () => {
   if (document.hidden) { note("", "Страница свёрнута — пока она не на экране, наблюдение не идёт."); drawWatch(); }
   else wakeLock();
 });
+
+// Профиль sing-box лежит рядом со страницей, только когда она открыта с вашего VPN-сервера.
+if (location.protocol === "http:" || location.protocol === "https:") {
+  fetch("sing-box.json", { cache: "no-store" }).then(r => r.ok ? r.json() : null).then(p => {
+    if (!p || !Array.isArray(p.outbounds)) return;
+    const url = new URL("sing-box.json", location.href).href;
+    $("sbLink").href = "sing-box://import-remote-profile?url=" + encodeURIComponent(url) + "#" + encodeURIComponent("VPN " + location.hostname);
+    $("sbBox").hidden = false;
+  }).catch(() => {});
+}
 
 sel.addEventListener("change", () => { try { store && store.setItem("vpncheck.target", sel.value); } catch (e) {} if (W.on) stopWatch(); run(); });
 $("again").addEventListener("click", run);
