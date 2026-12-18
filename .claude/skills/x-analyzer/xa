@@ -1,0 +1,6 @@
+#!/bin/zsh
+# Обёртка: xa <команда> — анализатор X. Работает через установленный Google Chrome
+# (отдельный профиль ~/XT-Analyzer/chrome-profile, общий с threads-analyzer).
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
+export XT_PLATFORM=x XT_CMD="~/.claude/skills/x-analyzer/xa"
+exec uv run --quiet --python 3.11 --with playwright python "${0:A:h}/scripts/xt.py" "$@"

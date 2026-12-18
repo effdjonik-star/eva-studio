@@ -1,0 +1,6 @@
+#!/bin/zsh
+# Обёртка: tha <команда> — анализатор Threads. Работает через установленный Google Chrome
+# (отдельный профиль ~/XT-Analyzer/chrome-profile, общий с x-analyzer).
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
+export XT_PLATFORM=threads XT_CMD="~/.claude/skills/threads-analyzer/tha"
+exec uv run --quiet --python 3.11 --with playwright python "${0:A:h}/scripts/xt.py" "$@"
