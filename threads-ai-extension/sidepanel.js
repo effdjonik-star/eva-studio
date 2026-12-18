@@ -210,6 +210,22 @@ async function openPostInTab(tabId, url) {
   await sleep(2500);
 }
 
+// Адрес ленты, с которой начали: туда возвращаемся после ответов.
+function feedUrlOf(url) {
+  return url && !/\/post\//.test(url) ? url : 'https://www.threads.com/';
+}
+async function backToFeed(tab) {
+  const cur = await chrome.tabs.get(tab.id);
+  if (cur.url !== tab.feedUrl) {
+    setStatus('Возвращаюсь в ленту…');
+    await openPostInTab(tab.id, tab.feedUrl);
+  }
+}
+function scanSummary(stats, picked) {
+  const rej = Object.entries(stats.rejected || {}).map(([k, v]) => k + ': ' + v).join(', ');
+  return 'Просмотрено постов: ' + stats.seen + ', подходят: ' + picked + (rej ? ' (отсеяно — ' + rej + ')' : '');
+}
+
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 const rand = (a, b) => a + Math.random() * (b - a);
 
@@ -314,6 +330,7 @@ async function* feedCandidates(tab, task, settings) {
   const n = Math.max(1, Math.round(task.everyN || 3));
   let empty = 0;
   while (!state.stop) {
+    await backToFeed(tab);
     setStatus('Листаю ленту…');
     const scan = await send(tab.id, {
       cmd: 'scan', need: n * 4, maxScrolls: 6,
@@ -326,8 +343,13 @@ async function* feedCandidates(tab, task, settings) {
     if (!scan.ok) throw new Error(scan.error);
     const posts = scan.posts;
     posts.forEach(p => seen.add(p.id));
+    logLine(scanSummary(scan.stats, posts.length));
+    if (!scan.stats.seen) throw new Error('На странице не нашлось ни одного поста. Открой ленту Threads (threads.com) и запусти снова.');
     if (!posts.length) {
-      if (++empty >= 3) { logLine('Новые посты в ленте закончились.'); return; }
+      if (++empty >= 3) {
+        logLine('Подходящих постов больше нет. Ослабь фильтры (меньше лайков, старше по времени) или открой другую ленту.', 'bad');
+        return;
+      }
       continue;
     }
     empty = 0;
@@ -363,8 +385,7 @@ async function* filterCandidates(tab, task, settings) {
     }
   });
   if (!scan.ok) throw new Error(scan.error);
-  const rej = Object.entries(scan.stats.rejected || {}).map(([k, v]) => k + ': ' + v).join(', ');
-  logLine('Просмотрено постов: ' + scan.stats.seen + ', подходят: ' + scan.posts.length + (rej ? ' (отсеяно — ' + rej + ')' : ''));
+  logLine(scanSummary(scan.stats, scan.posts.length));
   let posts = scan.posts;
   if (aiFiltering && posts.length && !state.stop) {
     posts = await aiFilter(posts, task.topicFilter, task.authorGender);
@@ -383,6 +404,7 @@ async function run() {
 
   let tab;
   try { tab = await getThreadsTab(); } catch (e) { alert(e.message); return; }
+  tab.feedUrl = feedUrlOf(tab.url);
 
   state.running = true; state.stop = false;
   $('runBtn').classList.add('hidden');
@@ -444,13 +466,12 @@ async function run() {
       if (lastAction && waited < pause) await sleepWithStatus(pause - waited, 'Пауза перед следующим действием:');
       if (state.stop) break;
 
-      // Если пост уже не на экране (лента обновилась) — открываем его страницу.
-      let where = await send(tab.id, { cmd: 'read', postId: post.id });
-      if (!where.ok) {
-        if (feedMode) { logLine('Пост пропал из ленты, пропускаю: ' + short, 'bad'); continue; }
-        setStatus('Открываю пост ' + short);
-        await openPostInTab(tab.id, post.url);
-      }
+      // Открываем страницу поста: там есть поле «Ответьте…» — так надёжнее, чем из ленты.
+      setStatus('Открываю пост ' + short);
+      await openPostInTab(tab.id, post.url);
+      const where = await send(tab.id, { cmd: 'read', postId: post.id });
+      if (!where.ok) { logLine('Пост не открылся, пропускаю: ' + short, 'bad'); lastAction = Date.now(); continue; }
+      if (where.post && where.post.liked) post.liked = true;
 
       let liked = false;
       if (task.doLike && !post.liked) {
@@ -483,6 +504,7 @@ async function run() {
       logLine((text ? '💬 ' : '') + (liked ? '❤️ ' : '') + short + (text ? ' → «' + text + '»' : ''), 'ok');
     }
 
+    try { await backToFeed(tab); } catch (e) { /* вкладку могли закрыть */ }
     setBadge(state.stop ? 'остановлено' : 'готово', state.stop ? 'err' : 'done');
     setStatus((state.stop ? 'Остановлено. ' : 'Готово. ') + 'Сделано: ' + done + ' из ' + task.count + '.');
   } catch (e) {

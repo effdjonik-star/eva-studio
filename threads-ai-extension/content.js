@@ -17,16 +17,18 @@
     textbox: '[contenteditable="true"][role="textbox"], div[contenteditable="true"]',
     dialog: 'div[role="dialog"]'
   };
+  // Подписи кнопок. Threads кладёт их в <svg><title> (раньше — в aria-label),
+  // например: «Поставить "Нравится"», «Ответ», «Сделать репост».
   const LABELS = {
-    like: ['нравится', 'like'],
-    unlike: ['не нравится', 'unlike', 'отменить отметку'],
     reply: ['ответ', 'ответить', 'reply', 'комментарий', 'comment'],
-    publish: ['опубликовать', 'post', 'ответить', 'reply', 'отправить', 'send']
+    publish: ['опубликовать', 'post', 'ответ', 'ответить', 'reply', 'отправить', 'send']
   };
+  const isLikeLabel = (l) => l.includes('нравится') || /^(un)?like$/.test(l);
+  const isUnlikeLabel = (l) => /^(убрать|не нрав|отменить|unlike|удалить)/.test(l);
 
   const sleep = (ms) => new Promise(r => setTimeout(r, ms));
   const rnd = (a, b) => a + Math.random() * (b - a);
-  const norm = (s) => (s || '').trim().toLowerCase();
+  const norm = (s) => (s || '').replace(/["«»“”']/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
 
   function isVisible(el) {
     if (!el) return false;
@@ -50,14 +52,32 @@
     return m ? m[1] : null;
   }
 
-  // Кнопка действия по aria-label иконки (svg[aria-label]) или самой кнопки.
-  function findActionButton(container, labels) {
-    const nodes = container.querySelectorAll('svg[aria-label], [role="button"][aria-label], button[aria-label]');
+  // Подпись элемента: aria-label кнопки или иконки, либо <title> внутри svg.
+  function labelOf(el) {
+    if (!el) return '';
+    const own = el.getAttribute && el.getAttribute('aria-label');
+    if (own) return norm(own);
+    const svg = el.matches && el.matches('svg') ? el : el.querySelector && el.querySelector('svg');
+    if (!svg) return '';
+    const al = svg.getAttribute('aria-label');
+    if (al) return norm(al);
+    const t = svg.querySelector('title');
+    return t ? norm(t.textContent) : '';
+  }
+
+  // Кнопка действия поста. match — список подписей или функция-проверка.
+  function findActionButton(container, match) {
+    const test = typeof match === 'function' ? match : (l) => match.includes(l);
+    const nodes = container.querySelectorAll('[role="button"], button');
     for (const n of nodes) {
-      const label = norm(n.getAttribute('aria-label'));
-      if (labels.some(l => label === l)) {
-        return n.closest('[role="button"], button') || n;
-      }
+      if (n.closest('.tai-root')) continue;
+      const l = labelOf(n);
+      if (l && test(l)) return n;
+    }
+    // Запасной путь: иконка с подписью без обёртки-кнопки.
+    for (const svg of container.querySelectorAll('svg')) {
+      const l = labelOf(svg);
+      if (l && test(l)) return svg.closest('[role="button"], button') || svg;
     }
     return null;
   }
@@ -101,9 +121,8 @@
 
   function isLiked(btn) {
     if (!btn) return false;
-    const svg = btn.matches('svg') ? btn : btn.querySelector('svg[aria-label]');
-    const label = norm(svg && svg.getAttribute('aria-label'));
-    if (LABELS.unlike.some(l => label === l)) return true;
+    const svg = btn.matches('svg') ? btn : btn.querySelector('svg');
+    if (isUnlikeLabel(labelOf(btn))) return true;
     const fill = svg && (svg.getAttribute('fill') || getComputedStyle(svg).fill || '');
     return /rgb\(255,\s*48,\s*64\)|#ff3040/i.test(fill);
   }
@@ -133,7 +152,7 @@
       if (m) author = m[1];
     }
 
-    const likeBtn = findActionButton(container, LABELS.like.concat(LABELS.unlike));
+    const likeBtn = findActionButton(container, isLikeLabel);
     const replyBtn = findActionButton(container, LABELS.reply);
     const url = new URL(link.getAttribute('href'), location.origin).href;
     return {
@@ -216,7 +235,7 @@
   async function like(postId) {
     const c = await waitFor(() => findContainerById(postId), 8000);
     if (!c) return { ok: false, error: 'Пост не найден на странице' };
-    const btn = findActionButton(c, LABELS.like.concat(LABELS.unlike));
+    const btn = findActionButton(c, isLikeLabel);
     if (!btn) return { ok: false, error: 'Кнопка лайка не найдена' };
     if (isLiked(btn)) return { ok: true, already: true };
     btn.scrollIntoView({ block: 'center', behavior: 'smooth' });
@@ -231,7 +250,20 @@
     return boxes[boxes.length - 1] || null;
   }
 
-  function insertText(box, text) {
+  // Поле ответа прямо на странице поста («Ответьте автору…»).
+  function inlineReplyBox() {
+    const boxes = [...document.querySelectorAll(SEL.textbox)].filter(isVisible).filter(b => !b.closest(SEL.dialog));
+    const byPh = boxes.find(b => /ответьте|reply to|ответить/i.test(b.getAttribute('aria-placeholder') || b.getAttribute('aria-label') || ''));
+    return byPh || null;
+  }
+
+  const boxText = (box) => (box.innerText || '').replace(/\s+/g, ' ').trim();
+
+  // Вставка текста в редактор Threads (Lexical). Если вкладка не в фокусе
+  // (а при работе из боковой панели так и есть), execCommand не срабатывает —
+  // тогда «вставляем из буфера» событием paste и ждём, пока редактор примет текст.
+  async function insertText(box, text) {
+    const probe = text.replace(/\s+/g, ' ').trim().slice(0, 12);
     box.focus();
     const sel = window.getSelection();
     const range = document.createRange();
@@ -239,23 +271,31 @@
     range.collapse(false);
     sel.removeAllRanges();
     sel.addRange(range);
-    let ok = false;
-    try { ok = document.execCommand('insertText', false, text); } catch (e) { ok = false; }
-    if (!ok || !(box.innerText || '').includes(text.slice(0, 10))) {
-      // Запасной путь — «вставка» из буфера.
-      const dt = new DataTransfer();
-      dt.setData('text/plain', text);
-      box.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
-    }
-    return (box.innerText || '').includes(text.slice(0, 10));
+    try { document.execCommand('insertText', false, text); } catch (e) { /* ignore */ }
+    if (await waitFor(() => boxText(box).includes(probe), 700, 100)) return true;
+    if (boxText(box)) return false; // что-то вставилось, но не то — не дублируем
+    const dt = new DataTransfer();
+    dt.setData('text/plain', text);
+    box.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    return !!(await waitFor(() => boxText(box).includes(probe), 3000, 150));
   }
 
-  function findPublishButton(root) {
-    const cands = [...root.querySelectorAll('[role="button"], button')].filter(isVisible);
-    for (const b of cands) {
-      const t = norm(b.innerText);
-      if (!t) continue;
-      if (LABELS.publish.includes(t)) {
+  // Кнопка отправки рядом с полем: поднимаемся от поля вверх, пока не встретим кнопки.
+  // В Threads это иконка с подписью «Ответ» или кнопка «Опубликовать».
+  function findPublishButton(box) {
+    const br = box.getBoundingClientRect();
+    let node = box;
+    for (let depth = 0; depth < 10 && node; depth++) {
+      node = node.parentElement;
+      if (!node) break;
+      const cands = [...node.querySelectorAll('[role="button"], button')]
+        .filter(b => isVisible(b) && !b.contains(box) && !b.closest('.tai-root'));
+      if (!cands.length) continue;
+      for (const b of cands) {
+        const r = b.getBoundingClientRect();
+        if (Math.abs(r.top - br.top) > 220) continue; // не кнопки самого поста
+        const l = norm(b.innerText) || labelOf(b);
+        if (!LABELS.publish.includes(l)) continue;
         if (b.getAttribute('aria-disabled') === 'true' || b.disabled) continue;
         return b;
       }
@@ -263,32 +303,37 @@
     return null;
   }
 
-  // Открывает окно ответа к посту и вставляет текст. publish=true — сразу публикует.
+  // Пишет ответ к посту. Работает и на странице поста (встроенное поле),
+  // и в ленте (кнопка «Ответ» → окно или переход на страницу поста).
   async function reply(postId, text, publish) {
-    const c = await waitFor(() => findContainerById(postId), 8000);
-    if (!c) return { ok: false, error: 'Пост не найден на странице' };
-    const btn = findActionButton(c, LABELS.reply);
-    if (!btn) return { ok: false, error: 'Кнопка ответа не найдена' };
-    btn.scrollIntoView({ block: 'center', behavior: 'smooth' });
-    await sleep(rnd(500, 1000));
-    btn.click();
-
-    const box = await waitFor(() => {
-      const d = [...document.querySelectorAll(SEL.dialog)].filter(isVisible).pop();
-      return visibleTextbox(d || document);
-    }, 8000);
-    if (!box) return { ok: false, error: 'Окно ответа не открылось' };
+    // Встроенное поле берём, только если открыта страница именно этого поста.
+    let box = location.pathname.includes('/post/' + postId) ? inlineReplyBox() : null;
+    if (!box) {
+      const c = await waitFor(() => findContainerById(postId), 8000);
+      if (!c) return { ok: false, error: 'Пост не найден на странице' };
+      const btn = findActionButton(c, LABELS.reply);
+      if (!btn) return { ok: false, error: 'Кнопка ответа не найдена' };
+      btn.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      await sleep(rnd(500, 1000));
+      btn.click();
+      box = await waitFor(() => {
+        const d = [...document.querySelectorAll(SEL.dialog)].filter(isVisible).pop();
+        return (d && visibleTextbox(d)) || inlineReplyBox();
+      }, 10000);
+    }
+    if (!box) return { ok: false, error: 'Поле ответа не открылось' };
+    box.scrollIntoView({ block: 'center', behavior: 'smooth' });
     await sleep(rnd(400, 900));
-    if (!insertText(box, text)) return { ok: false, error: 'Не удалось вставить текст' };
+    if (boxText(box)) return { ok: false, error: 'В поле ответа уже есть текст — не трогаю' };
+    if (!(await insertText(box, text))) return { ok: false, error: 'Не удалось вставить текст' };
     if (!publish) return { ok: true, published: false };
 
     await sleep(rnd(800, 1600));
-    const dialog = box.closest(SEL.dialog) || document;
-    const pub = await waitFor(() => findPublishButton(dialog), 5000);
-    if (!pub) return { ok: false, error: 'Кнопка «Опубликовать» не найдена (текст вставлен — можно нажать вручную)' };
+    const pub = await waitFor(() => findPublishButton(box), 6000);
+    if (!pub) return { ok: false, error: 'Кнопка отправки не найдена (текст вставлен — можно нажать вручную)' };
     pub.click();
-    // Ждём, пока окно закроется / поле очистится.
-    const done = await waitFor(() => !document.contains(box) || !isVisible(box) || !(box.innerText || '').trim(), 12000, 400);
+    // Ждём, пока поле очистится / окно закроется.
+    const done = await waitFor(() => !document.contains(box) || !isVisible(box) || !boxText(box), 15000, 400);
     return done ? { ok: true, published: true } : { ok: false, error: 'Публикация не подтвердилась — проверь пост вручную' };
   }
 
