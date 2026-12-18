@@ -244,7 +244,8 @@ def save(handle, prof, posts):
     if prof:
         prof["snapshot_at"] = datetime.now(timezone.utc).isoformat()
         (d / f"profile_{stamp}.json").write_text(json.dumps(prof, ensure_ascii=False, indent=1))
-    (d / f"posts_{stamp}.json").write_text(json.dumps(list(posts.values()), ensure_ascii=False, indent=1))
+    if posts:
+        (d / f"posts_{stamp}.json").write_text(json.dumps(list(posts.values()), ensure_ascii=False, indent=1))
     return d
 
 
@@ -311,8 +312,18 @@ def cmd_scan(a):
         net = Net(page)
         try:
             for h in handles:
-                net.blobs.clear()
-                prof, posts = collect_profile(page, net, h, n, a.max_scrolls)
+                for attempt in (1, 2):  # страница иногда не успевает догрузиться с первого раза
+                    net.blobs.clear()
+                    prof, posts = collect_profile(page, net, h, n, a.max_scrolls)
+                    if posts or prof:
+                        break
+                    pause(5, 8)
+                if not posts and not prof:
+                    print(json.dumps(dict(handle=h, posts_collected=0, logged_in=logged_in(c),
+                                          note="Ничего не собрано: профиля нет, он закрыт, нужен вход, "
+                                               "или сайт сменил формат данных. Данные не сохранены."), ensure_ascii=False))
+                    pause(6, 12)
+                    continue
                 d = save(h, prof, posts)
                 first = min((ts(p) for p in posts.values()), default=None)
                 print(json.dumps(dict(handle=h, followers=(prof or {}).get("followers"), created_at=(prof or {}).get("created_at"),
