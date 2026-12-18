@@ -199,9 +199,14 @@ NEW_JS = "(function(){var c=[].slice.call(document.querySelectorAll('#__xtbox > 
 # переходим внутри приложения (как при клике по ссылке) — тогда перехват видит все ответы.
 SEARCH_TYPE_JS = r"""(function(h){var i=document.querySelector('input[type=search]')||document.querySelector('input[placeholder]');
 if(!i)return 'no';i.focus();var set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;
-set.call(i,h);i.dispatchEvent(new Event('input',{bubbles:true}));i.dispatchEvent(new Event('change',{bubbles:true}));return 'ok'})(%s)"""
+set.call(i,h);i.dispatchEvent(new Event('input',{bubbles:true}));i.dispatchEvent(new Event('change',{bubbles:true}));
+['keydown','keypress','keyup'].forEach(function(t){i.dispatchEvent(new KeyboardEvent(t,{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true}))});
+return 'ok'})(%s)"""
+SEARCH_PROFILES_JS = r"""(function(){var a=[].slice.call(document.querySelectorAll('a[href*="filter=profiles"]'));
+if(!a.length)return 'wait';a[0].click();return 'ok'})()"""
 SEARCH_CLICK_JS = r"""(function(h){h=h.toLowerCase();var a=[].slice.call(document.querySelectorAll('a[href]')).filter(function(x){
 var p=x.getAttribute('href').split('?')[0].replace(/\/$/,'').toLowerCase();return p=='/@'+h||p.endsWith('/@'+h)});
+if(!a.length&&/filter=profiles/.test(location.search)&&document.body.innerText.indexOf('Подписаться')+document.body.innerText.indexOf('Follow')>-2)return 'none';
 if(!a.length)return 'wait';a[0].click();return 'ok'})(%s)"""
 SPA_JS = r"""(function(u){history.pushState({},'',u);window.dispatchEvent(new PopStateEvent('popstate',{state:{}}));
 return location.href})(%s)"""
@@ -343,12 +348,17 @@ class UserBrowserDriver:
         if self.js(SEARCH_TYPE_JS % json.dumps(handle)) != "ok":
             print(f"  · {handle}: поле поиска не найдено — открываю профиль по ссылке", file=sys.stderr)
             return False
+        for _ in range(10):  # Enter → страница выдачи, там вкладка «Профили»
+            pause(0.8, 1.2)
+            if self.js(SEARCH_PROFILES_JS) == "ok":
+                break
+        r = ""
         for _ in range(12):
             pause(0.8, 1.2)
             r = self.js(SEARCH_CLICK_JS % json.dumps(handle))
-            if r == "ok":
+            if r in ("ok", "none"):
                 break
-        else:
+        if r != "ok":
             print(f"  · {handle}: аккаунта нет в выдаче поиска — открываю профиль по ссылке", file=sys.stderr)
             return False
         for _ in range(10):
@@ -364,7 +374,10 @@ class UserBrowserDriver:
         if self.js("document.visibilityState") != "visible":
             self.osa('on run argv\nset wid to (item 1 of argv) as integer\ntell application "%s"\n'
                      'set index of window id wid to 1\nactivate\nend tell\nend run' % self.a["app"], str(self.wid))
-            time.sleep(1.5)
+            for _ in range(6):  # во время загрузки Safari ненадолго считает окно скрытым
+                time.sleep(1.5)
+                if self.js("document.visibilityState") == "visible":
+                    return
             if self.js("document.visibilityState") != "visible":
                 raise Stop(f"Окно {self.a['app']} анализатора не видно на экране, а в скрытом окне сайт не подгружает "
                            "посты — данные вышли бы неполными. Сделайте окно видимым: оно должно быть на текущем "
