@@ -197,6 +197,12 @@ NEW_JS = "(function(){var c=[].slice.call(document.querySelectorAll('#__xtbox > 
 # X — одностраничное приложение: первые посты грузятся сразу после открытия страницы, раньше,
 # чем успевает встать перехват. Поэтому в X перехват ставится на главной, а к профилю или поиску
 # переходим внутри приложения (как при клике по ссылке) — тогда перехват видит все ответы.
+SEARCH_TYPE_JS = r"""(function(h){var i=document.querySelector('input[type=search]')||document.querySelector('input[placeholder]');
+if(!i)return 'no';i.focus();var set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;
+set.call(i,h);i.dispatchEvent(new Event('input',{bubbles:true}));i.dispatchEvent(new Event('change',{bubbles:true}));return 'ok'})(%s)"""
+SEARCH_CLICK_JS = r"""(function(h){h=h.toLowerCase();var a=[].slice.call(document.querySelectorAll('a[href]')).filter(function(x){
+var p=x.getAttribute('href').split('?')[0].replace(/\/$/,'').toLowerCase();return p=='/@'+h||p.endsWith('/@'+h)});
+if(!a.length)return 'wait';a[0].click();return 'ok'})(%s)"""
 SPA_JS = r"""(function(u){history.pushState({},'',u);window.dispatchEvent(new PopStateEvent('popstate',{state:{}}));
 return location.href})(%s)"""
 CHUNK = 400000
@@ -322,10 +328,36 @@ class UserBrowserDriver:
                 self.load(url)  # приложение не перешло — открываем страницу напрямую
             pause(3, 5)
             return
+        m = re.fullmatch(re.escape(BASE["threads"]) + r"/@([\w.]+)/?", url)
+        if P == "threads" and m and self.via_search(m.group(1)):
+            return
         self.load(url)
         self.captured, self.emb = [], []
         for t in self.read_out(int(self.js(EMB_JS) or 0)):
             self.emb += parse_text(t)
+
+    def via_search(self, handle):
+        """Threads: профиль открывается как у человека — страница поиска, ввод ника, клик по аккаунту в выдаче."""
+        self.load(BASE["threads"] + "/search")
+        self.captured, self.emb = [], []
+        if self.js(SEARCH_TYPE_JS % json.dumps(handle)) != "ok":
+            print(f"  · {handle}: поле поиска не найдено — открываю профиль по ссылке", file=sys.stderr)
+            return False
+        for _ in range(12):
+            pause(0.8, 1.2)
+            r = self.js(SEARCH_CLICK_JS % json.dumps(handle))
+            if r == "ok":
+                break
+        else:
+            print(f"  · {handle}: аккаунта нет в выдаче поиска — открываю профиль по ссылке", file=sys.stderr)
+            return False
+        for _ in range(10):
+            time.sleep(1)
+            if self.js("location.pathname").rstrip("/").lower() == "/@" + handle.lower():
+                pause(3, 5)
+                return True
+        print(f"  · {handle}: переход из поиска не случился — открываю профиль по ссылке", file=sys.stderr)
+        return False
 
     def front(self):
         """Сайты не подгружают посты в скрытой вкладке: выводим окно анализатора вперёд."""
