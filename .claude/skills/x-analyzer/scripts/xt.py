@@ -163,10 +163,15 @@ class PlaywrightDriver:
 
 
 # Перехват ответов сайта внутри вкладки: страница сама подгружает посты при прокрутке,
-# скрипт лишь складывает копии этих ответов в window.__xt, чтобы потом их прочитать.
-HOOK_JS = r"""(function(){if(window.__xtHook)return 'ok';window.__xtHook=1;window.__xt=[];window.__xtStatus=[];
-var keep=function(u,s,t){u=String(u||'');if(!/graphql|\/api\//.test(u))return;window.__xtStatus.push(s);
-if(s==200&&t&&t.length<8e6)window.__xt.push(t);};
+# скрипт лишь складывает копии этих ответов в скрытый блок #__xtbox на странице.
+# Блок в DOM нужен потому, что Chrome выполняет команды из AppleScript в отдельном «мире»
+# скриптов: переменные страницы оттуда не видны, а элементы страницы — видны.
+HOOK_CORE = r"""(function(){if(window.__xtHook)return;window.__xtHook=1;
+var box=document.getElementById('__xtbox');if(!box){box=document.createElement('div');box.id='__xtbox';box.hidden=true;
+document.documentElement.appendChild(box);}
+var keep=function(u,s,t){u=String(u||'');if(!/graphql|\/api\//.test(u))return;var b=document.getElementById('__xtbox');if(!b)return;
+b.setAttribute('data-st',((b.getAttribute('data-st')||'')+' '+s).slice(-200));
+if(s==200&&t&&t.length<8e6){var e=document.createElement('script');e.type='application/x-xt';e.textContent=t;b.appendChild(e);}};
 var o=XMLHttpRequest.prototype.open,se=XMLHttpRequest.prototype.send;
 XMLHttpRequest.prototype.open=function(m,u){this.__xtu=u;return o.apply(this,arguments)};
 XMLHttpRequest.prototype.send=function(){var x=this;x.addEventListener('load',function(){try{
@@ -174,12 +179,21 @@ keep(x.__xtu,x.status,(x.responseType===''||x.responseType==='text')?x.responseT
 return se.apply(this,arguments)};
 var f=window.fetch;if(f){window.fetch=function(i,init){return f.apply(this,arguments).then(function(r){try{
 var u=(typeof i==='string')?i:(i&&i.url);r.clone().text().then(function(t){keep(u,r.status,t)})}catch(e){}return r})}}
-return 'ok'})()"""
-EMB_JS = r"""(function(){var e=[].map.call(document.querySelectorAll('script[type="application/json"]'),
-function(s){return s.textContent}).filter(function(t){return t&&(t.indexOf('thread_items')>=0||t.indexOf('follower_count')>=0)});
-window.__xtOut=JSON.stringify(e);return String(window.__xtOut.length)})()"""
-NEW_JS = r"""(function(){var k=%d;window.__xtOut=JSON.stringify((window.__xt||[]).slice(k));
-return String(window.__xtOut.length)+' '+String((window.__xt||[]).length)})()"""
+})()"""
+# Вставка перехвата в саму страницу (для Chrome): тег <script> с тем же nonce, что у скриптов сайта.
+INJECT_JS = r"""(function(){if(document.getElementById('__xtbox'))return 'ok';var s=document.createElement('script');
+var n=document.querySelector('script[nonce]');if(n)s.nonce=n.nonce||n.getAttribute('nonce');s.textContent=%s;
+(document.head||document.documentElement).appendChild(s);s.remove();
+return document.getElementById('__xtbox')?'ok':'blocked'})()"""
+OUT = r"""var o=document.getElementById('__xtout');if(!o){o=document.createElement('script');o.id='__xtout';
+o.type='application/x-xt';document.documentElement.appendChild(o);}o.textContent=JSON.stringify(%s);String(o.textContent.length)"""
+EMB_JS = "(function(){" + OUT.replace("String(o.textContent.length)", "return String(o.textContent.length)") % (
+    r"""[].map.call(document.querySelectorAll('script[type="application/json"]'),function(s){return s.textContent})
+.filter(function(t){return t&&(t.indexOf('thread_items')>=0||t.indexOf('follower_count')>=0)})""") + "})()"
+# новые перехваченные ответы → в #__xtout, прочитанные удаляются из блока
+NEW_JS = "(function(){var c=[].slice.call(document.querySelectorAll('#__xtbox > script'));" + \
+    OUT.replace("String(o.textContent.length)", "c.forEach(function(e){e.remove()});return String(o.textContent.length)") % \
+    "c.map(function(e){return e.textContent})" + "})()"
 # X — одностраничное приложение: первые посты грузятся сразу после открытия страницы, раньше,
 # чем успевает встать перехват. Поэтому в X перехват ставится на главной, а к профилю или поиску
 # переходим внутри приложения (как при клике по ссылке) — тогда перехват видит все ответы.
@@ -234,7 +248,7 @@ class UserBrowserDriver:
             print(f"  · открыто отдельное окно {self.a['app']} для анализатора — не закрывайте его во время работы",
                   file=sys.stderr)
             time.sleep(4)
-        self.seen, self.captured, self.emb = 0, [], []
+        self.captured, self.emb = [], []
 
     def osa(self, script, *args):
         import subprocess
@@ -265,9 +279,19 @@ class UserBrowserDriver:
     def read_out(self, n):
         parts, i = [], 0
         while i < n:
-            parts.append(self.js("window.__xtOut.slice(%d,%d)" % (i, i + CHUNK)))
+            parts.append(self.js("document.getElementById('__xtout').textContent.slice(%d,%d)" % (i, i + CHUNK)))
             i += CHUNK
         return json.loads("".join(parts) or "[]")
+
+    def hook(self):
+        if self.kind == "safari":  # Safari выполняет команды прямо в странице
+            self.js(HOOK_CORE + ";'ok'")
+            ok = self.js("String(!!document.getElementById('__xtbox'))") == "true"
+        else:
+            ok = self.js(INJECT_JS % json.dumps(HOOK_CORE)) == "ok"
+        if not ok:
+            raise Stop(f"{self.a['app']}: страница не дала поставить перехват (защита сайта). "
+                       f"Попробуйте запасной режим: {CMD} browser playwright")
 
     def wait_ready(self):
         time.sleep(2)
@@ -282,15 +306,15 @@ class UserBrowserDriver:
                  str(self.wid), url)
         self.wait_ready()
         pause(2, 3)
-        self.js(HOOK_JS)
+        self.hook()
 
     def goto(self, url):
         if P == "x":
             # перехват должен стоять до первого запроса: главная → переход внутри приложения
-            if self.js("String(!!window.__xtHook && location.host==='x.com')") != "true":
+            if self.js("String(!!document.getElementById('__xtbox') && location.host==='x.com')") != "true":
                 self.load(BASE["x"] + "/home")
-            self.seen, self.captured, self.emb = 0, [], []
-            self.js("window.__xt=[];window.__xtStatus=[];void 0")
+            self.captured, self.emb = [], []
+            self.js("(function(){var b=document.getElementById('__xtbox');b.innerHTML='';b.removeAttribute('data-st')})();'ok'")
             self.js(SPA_JS % json.dumps(url.replace(BASE["x"], "")))
             time.sleep(1)
             if self.js("location.href").split("?")[0].rstrip("/") != url.split("?")[0].rstrip("/"):
@@ -298,7 +322,7 @@ class UserBrowserDriver:
             pause(3, 5)
             return
         self.load(url)
-        self.seen, self.captured, self.emb = 0, [], []
+        self.captured, self.emb = [], []
         for t in self.read_out(int(self.js(EMB_JS) or 0)):
             self.emb += parse_text(t)
 
@@ -306,10 +330,8 @@ class UserBrowserDriver:
         self.js("window.scrollBy(0,%d);void 0" % dy)
 
     def blobs(self):
-        n, total = (int(x) for x in self.js(NEW_JS % self.seen).split())
-        for t in self.read_out(n):
+        for t in self.read_out(int(self.js(NEW_JS) or 0)):
             self.captured += parse_text(t)
-        self.seen = total
         return self.captured + self.emb
 
     def url(self):
@@ -319,8 +341,8 @@ class UserBrowserDriver:
         return self.js("(document.body&&document.body.innerText||'').slice(0,4000)")
 
     def check(self):
-        st = self.js("JSON.stringify((window.__xtStatus||[]).slice(-20))")
-        if 429 in json.loads(st or "[]"):
+        st = self.js("(document.getElementById('__xtbox')||{getAttribute:function(){return ''}}).getAttribute('data-st')||''")
+        if "429" in st.split()[-20:]:
             raise Stop("Сайт ограничил частоту запросов (429). Остановитесь минимум на 30–60 минут.")
 
     def logged_in(self):
