@@ -333,6 +333,11 @@ class UserBrowserDriver:
             self.osa('on run argv\nset wid to (item 1 of argv) as integer\ntell application "%s"\n'
                      'set index of window id wid to 1\nactivate\nend tell\nend run' % self.a["app"], str(self.wid))
             time.sleep(1.5)
+            if self.js("document.visibilityState") != "visible":
+                raise Stop(f"Окно {self.a['app']} анализатора не видно на экране, а в скрытом окне сайт не подгружает "
+                           "посты — данные вышли бы неполными. Сделайте окно видимым: оно должно быть на текущем "
+                           "рабочем столе (не в другом Space и не под полноэкранным приложением), экран не заблокирован. "
+                           "Потом повторите команду.")
 
     def scroll(self, dy):
         self.front()
