@@ -369,7 +369,8 @@ def cmd_search(a):
         url = f"{BASE['threads']}/search?q={q}&serp_type=default" + ("&filter=recent" if a.latest else "")
     with browser() as pw:
         c = open_ctx(pw)
-        need_login(c)
+        if P == "x":
+            need_login(c)  # в Threads поиск и лента открыты и без входа
         page = c.pages[0] if c.pages else c.new_page()
         net = Net(page)
         try:
