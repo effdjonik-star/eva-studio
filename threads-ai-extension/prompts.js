@@ -50,6 +50,7 @@
     maxAgeHours: 5,
     noMedia: false,
     topicFilter: '',
+    authorGender: '',     // '' — любые авторы, 'men' — только мужчины, 'women' — только женщины
     doLike: true,
     doComment: true,
     mode: 'review',       // review — проверяю сама; auto — публикует сам
@@ -114,11 +115,19 @@
     return { variants: plain ? [plain] : [], skip: '' };
   }
 
-  function buildFilterPrompt(topic, posts) {
-    const system = 'Ты отбираешь посты из ленты Threads. Оставь только те, что действительно подходят под описание пользователя. ' +
+  const GENDER_RULE = {
+    men: 'Автор поста — мужчина. Определи по нику (мужское имя), по тексту (о себе в мужском роде, «my wife», «as a dad», «I\'m a guy», «husband here») и по смыслу. Если пол автора неясен или это бренд/страница — НЕ оставляй пост.',
+    women: 'Автор поста — женщина. Определи по нику (женское имя), по тексту (о себе в женском роде, «my husband», «as a mom», «I\'m a woman») и по смыслу. Если пол автора неясен или это бренд/страница — НЕ оставляй пост.'
+  };
+
+  function buildFilterPrompt(topic, posts, gender) {
+    const system = 'Ты отбираешь посты из ленты Threads. Оставь только те, что подходят под ВСЕ условия пользователя. ' +
       'Ответ — строго JSON без пояснений: {"keep": [номера подходящих постов]}.';
     const list = posts.map((p, i) => '#' + i + ' @' + p.author + ': ' + (p.text || '').replace(/\s+/g, ' ').slice(0, 400)).join('\n');
-    const user = 'Описание, какие посты нужны: ' + topic + '\n\nПосты:\n' + list;
+    const conds = [];
+    if (topic) conds.push('Тема: ' + topic);
+    if (gender && GENDER_RULE[gender]) conds.push(GENDER_RULE[gender]);
+    const user = 'Условия, какие посты нужны:\n- ' + conds.join('\n- ') + '\n\nПосты:\n' + list;
     return { system, user };
   }
 
@@ -136,6 +145,7 @@
       ' "noMedia": true если нужны посты без фото/видео, "topicFilter": "описание темы постов для отбора, пусто если тема любая",',
       ' "instruction": "как именно писать комментарии — подробная инструкция для нейросети на основе слов пользователя",',
       ' "styleId": один из [' + styles.map(s => '"' + s.id + '" (' + s.name + ')').join(', ') + '],',
+      ' "authorGender": "men" если комментировать только мужчин, "women" если только женщин, "" если любых,',
       ' "doLike": ставить ли лайки}'
     ].join('\n');
     return { system, user: freeText };

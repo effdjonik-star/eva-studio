@@ -86,6 +86,7 @@ function fillTask() {
   TASK_NUM.forEach(k => { $(k).value = t[k]; });
   TASK_BOOL.forEach(k => { $(k).checked = !!t[k]; });
   $('topicFilter').value = t.topicFilter || '';
+  $('authorGender').value = t.authorGender || '';
   document.querySelectorAll('input[name=mode]').forEach(r => { r.checked = r.value === t.mode; });
   renderStyleSelect();
 }
@@ -97,6 +98,7 @@ function readTask() {
   TASK_NUM.forEach(k => { const v = parseFloat($(k).value); t[k] = isNaN(v) ? 0 : v; });
   TASK_BOOL.forEach(k => { t[k] = $(k).checked; });
   t.topicFilter = $('topicFilter').value.trim();
+  t.authorGender = $('authorGender').value;
   const m = document.querySelector('input[name=mode]:checked');
   t.mode = m ? m.value : 'review';
   if (t.count < 1) t.count = 1;
@@ -125,6 +127,7 @@ $('parseBtn').addEventListener('click', async () => {
     ['count', 'minLikes', 'minReplies', 'maxAgeHours'].forEach(k => { if (typeof j[k] === 'number') t[k] = j[k]; });
     ['noMedia', 'doLike'].forEach(k => { if (typeof j[k] === 'boolean') t[k] = j[k]; });
     if (typeof j.topicFilter === 'string') t.topicFilter = j.topicFilter;
+    if (['', 'men', 'women'].includes(j.authorGender)) t.authorGender = j.authorGender;
     if (typeof j.instruction === 'string' && j.instruction) t.instruction = j.instruction;
     if (j.styleId && state.styles.some(s => s.id === j.styleId)) t.styleId = j.styleId;
     saveTask();
@@ -272,13 +275,13 @@ async function generate(post, n) {
   return P.parseVariants(out);
 }
 
-async function aiFilter(posts, topic) {
+async function aiFilter(posts, topic, gender) {
   const keep = [];
   for (let i = 0; i < posts.length; i += 20) {
     if (state.stop) break;
     const chunk = posts.slice(i, i + 20);
-    setStatus('AI-фильтр: проверяю темы ' + (i + 1) + '–' + (i + chunk.length) + ' из ' + posts.length + '…');
-    const { system, user } = P.buildFilterPrompt(topic, chunk);
+    setStatus('AI-фильтр: проверяю посты ' + (i + 1) + '–' + (i + chunk.length) + ' из ' + posts.length + '…');
+    const { system, user } = P.buildFilterPrompt(topic, chunk, gender);
     const out = await llm(system, user, 600);
     const idx = P.parseKeep(out, chunk.length);
     if (idx === null) { keep.push(...chunk); continue; } // не поняли ответ — не теряем посты
@@ -312,7 +315,8 @@ async function run() {
     }
 
     setStatus('Собираю ленту…');
-    const need = task.count * (task.topicFilter ? 5 : 2) + 3;
+    const aiFiltering = !!(task.topicFilter || task.authorGender);
+    const need = task.count * (aiFiltering ? (task.topicFilter && task.authorGender ? 8 : 5) : 2) + 3;
     const scan = await send(tab.id, {
       cmd: 'scan', need, maxScrolls: 25,
       exclude: await getDoneIds(),
@@ -326,9 +330,9 @@ async function run() {
     logLine('Просмотрено постов: ' + scan.stats.seen + ', подходят: ' + scan.posts.length + (rej ? ' (отсеяно — ' + rej + ')' : ''));
 
     let posts = scan.posts;
-    if (task.topicFilter && posts.length && !state.stop) {
-      posts = await aiFilter(posts, task.topicFilter);
-      logLine('После AI-фильтра по теме: ' + posts.length);
+    if (aiFiltering && posts.length && !state.stop) {
+      posts = await aiFilter(posts, task.topicFilter, task.authorGender);
+      logLine('После AI-фильтра' + (task.authorGender === 'men' ? ' (только мужчины)' : task.authorGender === 'women' ? ' (только женщины)' : '') + ': ' + posts.length);
     }
     if (!posts.length) throw new Error('Не нашлось подходящих постов. Ослабь фильтры или открой другую ленту (поиск по теме, профиль).');
 
