@@ -1,0 +1,43 @@
+{
+  "manifest_version": 3,
+  "name": "ThreadsAI — комментарии и лайки",
+  "short_name": "ThreadsAI",
+  "version": "1.0.0",
+  "description": "Комментирует чужие ветки в Threads по твоему заданию и промтам, ставит лайки. Режим проверки перед публикацией, лимиты и паузы.",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "Открыть ThreadsAI"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "permissions": ["storage", "sidePanel", "tabs", "scripting"],
+  "host_permissions": [
+    "https://www.threads.com/*",
+    "https://threads.com/*",
+    "https://www.threads.net/*",
+    "https://api.anthropic.com/*",
+    "https://openrouter.ai/*",
+    "https://api.openai.com/*",
+    "https://api.deepseek.com/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.threads.com/*",
+        "https://threads.com/*",
+        "https://www.threads.net/*"
+      ],
+      "js": ["prompts.js", "content.js"],
+      "css": ["content.css"],
+      "run_at": "document_idle"
+    }
+  ]
+}
