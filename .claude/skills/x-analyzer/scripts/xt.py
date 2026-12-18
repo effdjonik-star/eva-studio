@@ -399,8 +399,12 @@ def guard(d):
                        "подождите и повторите позже. Обходить проверки скилл не будет.")
 
 
+FAST = os.environ.get("XT_FAST") == "1"  # быстрый режим: короче ожидания, длиннее прокрутки
+
+
 def pause(a=1.8, b=3.6):
-    time.sleep(random.uniform(a, b))
+    k = 0.4 if FAST else 1.0
+    time.sleep(random.uniform(a * k, b * k))
 
 
 # ---------------- разбор JSON ----------------
@@ -518,11 +522,11 @@ def collect_profile(d, handle, n, max_scrolls, since=None):
             why = "since"
             break
         stale = stale + 1 if len(own) == last else 0
-        if stale >= 5:
+        if stale >= (3 if FAST else 5):
             why = "end"
             break
         last = len(own)
-        d.scroll(random.randint(2200, 3400))
+        d.scroll(random.randint(4000, 6000) if FAST else random.randint(2200, 3400))
         pause()
         d.check()
         if i % 10 == 9:
