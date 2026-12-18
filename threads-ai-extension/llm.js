@@ -20,8 +20,8 @@ const PROVIDERS = {
   },
   openai: {
     label: 'OpenAI (ChatGPT)',
-    defaultModel: 'gpt-5-mini',
-    models: [{ id: 'gpt-5-mini' }, { id: 'gpt-5' }],
+    defaultModel: '',
+    models: [],
     keyHint: 'sk-…  (platform.openai.com → API keys)'
   },
   deepseek: {
@@ -111,6 +111,7 @@ async function callLLM(settings, system, user, maxTokens) {
   const apiKey = (settings.apiKey || '').trim();
   const model = (settings.model || '').trim() || PROVIDERS[provider].defaultModel;
   if (!apiKey) throw new Error('Не указан API-ключ. Открой вкладку «Настройки».');
+  if (!model) throw new Error('Не выбрана модель. На вкладке «Настройки» нажми «Загрузить доступные модели» и выбери одну.');
 
   if (provider === 'anthropic') {
     return callAnthropic({ apiKey, model, system, user, maxTokens });
@@ -150,4 +151,38 @@ async function listOpenRouterModels() {
   });
 }
 
-self.ThreadsLLM = { PROVIDERS, callLLM, listOpenRouterModels };
+// Список моделей, реально доступных по ключу пользователя.
+async function listModels(provider, apiKey) {
+  if (provider === 'openrouter') return listOpenRouterModels();
+  if (!apiKey) throw new Error('Сначала вставь API-ключ.');
+  let url, headers;
+  if (provider === 'openai') {
+    url = 'https://api.openai.com/v1/models';
+    headers = { authorization: 'Bearer ' + apiKey };
+  } else if (provider === 'deepseek') {
+    url = 'https://api.deepseek.com/models';
+    headers = { authorization: 'Bearer ' + apiKey };
+  } else if (provider === 'anthropic') {
+    url = 'https://api.anthropic.com/v1/models?limit=100';
+    headers = {
+      'x-api-key': apiKey,
+      'anthropic-version': '2026-10-21',
+      'anthropic-dangerous-direct-browser-access': 'true'
+    };
+  } else {
+    throw new Error('Неизвестный провайдер: ' + provider);
+  }
+  const res = await fetch(url, { headers });
+  if (!res.ok) throw new Error(await readError(res));
+  const data = await res.json();
+  let models = (data.data || []).map(m => ({ id: m.id, created: m.created || Date.parse(m.created_at || '') / 1000 || 0, note: m.display_name || '' }));
+  if (provider === 'openai') {
+    // Оставляем только текстовые чат-модели.
+    models = models.filter(m => /^(gpt|o\d|chatgpt)/i.test(m.id) &&
+      !/(audio|realtime|tts|transcribe|image|search|embedding|instruct|codex|moderation|dall|whisper|preview)/i.test(m.id));
+  }
+  models.sort((a, b) => b.created - a.created);
+  return models;
+}
+
+self.ThreadsLLM = { PROVIDERS, callLLM, listOpenRouterModels, listModels };

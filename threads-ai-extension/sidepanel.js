@@ -492,7 +492,7 @@ function renderProviderUI() {
   const info = L.PROVIDERS[p];
   $('keyHint').textContent = 'Где взять: ' + info.keyHint + '. Ключ хранится только в этом браузере.';
   $('apiKey').value = (state.settings.apiKeys || {})[p] || '';
-  $('model').placeholder = info.defaultModel;
+  $('model').placeholder = info.defaultModel || 'нажми «Загрузить доступные модели»';
   const dl = $('modelList');
   dl.innerHTML = '';
   info.models.forEach(m => {
@@ -500,7 +500,7 @@ function renderProviderUI() {
     o.value = m.id; if (m.note) o.label = m.note;
     dl.append(o);
   });
-  $('loadModelsBtn').classList.toggle('hidden', p !== 'openrouter');
+  $('modelSelect').classList.add('hidden');
 }
 
 function fillSettings() {
@@ -555,16 +555,33 @@ $('testKeyBtn').addEventListener('click', async () => {
   }
 });
 $('loadModelsBtn').addEventListener('click', async () => {
+  await readSettings();
   $('testResult').textContent = 'Загружаю модели…';
   try {
-    const models = await L.listOpenRouterModels();
-    const dl = $('modelList');
-    dl.innerHTML = '';
-    models.forEach(m => { const o = document.createElement('option'); o.value = m.id; o.label = m.note; dl.append(o); });
-    $('testResult').textContent = 'Загружено моделей: ' + models.length + '. Начни вводить название в поле «Модель».';
+    const p = state.settings.provider;
+    const models = await L.listModels(p, (state.settings.apiKeys || {})[p]);
+    if (!models.length) throw new Error('Список моделей пуст.');
+    const sel = $('modelSelect');
+    sel.innerHTML = '';
+    const first = document.createElement('option');
+    first.value = ''; first.textContent = '— выбери модель (' + models.length + ') —';
+    sel.append(first);
+    models.forEach(m => {
+      const o = document.createElement('option');
+      o.value = m.id; o.textContent = m.id + (m.note && m.note !== m.id ? ' — ' + m.note : '');
+      if (m.id === $('model').value) o.selected = true;
+      sel.append(o);
+    });
+    sel.classList.remove('hidden');
+    $('testResult').textContent = 'Выбери модель в списке, затем «Проверить ключ» и «Сохранить».';
   } catch (e) {
     $('testResult').textContent = '⚠️ ' + e.message;
   }
+});
+$('modelSelect').addEventListener('change', async () => {
+  if (!$('modelSelect').value) return;
+  $('model').value = $('modelSelect').value;
+  await readSettings();
 });
 $('diagBtn').addEventListener('click', async () => {
   const out = $('diagOut');
