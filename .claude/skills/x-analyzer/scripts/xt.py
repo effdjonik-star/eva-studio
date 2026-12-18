@@ -735,9 +735,12 @@ def cmd_stats(a):
             wd.setdefault(t.strftime("%a"), []).append(p.get(key) or 0)
         top = sorted(own, key=lambda p: p.get(key) or 0, reverse=True)[:a.top]
         growth = None
-        if len(profs) >= 2 and profs[0].get("followers") is not None and profs[-1].get("followers") is not None:
+        snaps = [x for x in profs if x.get("followers") is not None and x.get("snapshot_at")]
+        if len(snaps) >= 2 and (datetime.fromisoformat(snaps[-1]["snapshot_at"]) -
+                                datetime.fromisoformat(snaps[0]["snapshot_at"])).total_seconds() >= 86400:
+            profs = snaps  # прирост считаем только по замерам, между которыми хотя бы сутки
             t0 = datetime.fromisoformat(profs[0]["snapshot_at"]); t1 = datetime.fromisoformat(profs[-1]["snapshot_at"])
-            dd = max((t1 - t0).total_seconds() / 86400, 0.01)
+            dd = (t1 - t0).total_seconds() / 86400
             growth = dict(from_=profs[0]["followers"], to=profs[-1]["followers"], days=round(dd, 1),
                           per_day=round((profs[-1]["followers"] - profs[0]["followers"]) / dd, 1))
         nums = ("views", "likes", "replies", "reposts")
