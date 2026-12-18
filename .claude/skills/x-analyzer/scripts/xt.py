@@ -311,8 +311,8 @@ class UserBrowserDriver:
     def goto(self, url):
         if P == "x":
             # перехват должен стоять до первого запроса: главная → переход внутри приложения
-            if self.js("String(!!document.getElementById('__xtbox') && location.host==='x.com')") != "true":
-                self.load(BASE["x"] + "/home")
+            # каждый раз свежая главная: иначе X берёт профиль из памяти и не запрашивает его заново
+            self.load(BASE["x"] + "/home")
             self.captured, self.emb = [], []
             self.js("(function(){var b=document.getElementById('__xtbox');b.innerHTML='';b.removeAttribute('data-st')})();'ok'")
             self.js(SPA_JS % json.dumps(url.replace(BASE["x"], "")))
@@ -409,15 +409,20 @@ def x_parse(blobs):
     tweets, users = {}, {}
     for b in blobs:
         for d in walk(b):
-            if d.get("__typename") == "User" and isinstance(d.get("legacy"), dict) and "followers_count" in d["legacy"]:
-                L, C = d["legacy"], d.get("core") or {}
+            if d.get("__typename") == "User" and (
+                    "relationship_counts" in d or (isinstance(d.get("legacy"), dict) and "followers_count" in d["legacy"])):
+                # формат X с конца 2026: relationship_counts / tweet_counts; раньше — всё в legacy
+                L, C = d.get("legacy") or {}, d.get("core") or {}
+                R, T = d.get("relationship_counts") or {}, d.get("tweet_counts") or {}
                 sn = x_sn(d)
                 if sn:
                     users[sn] = dict(handle=sn, name=C.get("name") or L.get("name"), id=d.get("rest_id"),
                                      created_at=C.get("created_at") or L.get("created_at"),
-                                     followers=L.get("followers_count"), following=L.get("friends_count"),
-                                     posts=L.get("statuses_count"), media=L.get("media_count"),
-                                     bio=L.get("description") or (d.get("profile_bio") or {}).get("description"),
+                                     followers=R.get("followers", L.get("followers_count")),
+                                     following=R.get("following", L.get("friends_count")),
+                                     posts=T.get("tweets", L.get("statuses_count")),
+                                     media=T.get("media_tweets", L.get("media_count")),
+                                     bio=(d.get("profile_bio") or {}).get("description") or L.get("description"),
                                      location=(d.get("location") or {}).get("location") or L.get("location"),
                                      verified=d.get("is_blue_verified"))
             L = d.get("legacy")
