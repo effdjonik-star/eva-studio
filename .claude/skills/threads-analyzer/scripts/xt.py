@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""xt — чтение публичных данных X или Threads через отдельный профиль Google Chrome Веры.
+"""xt — чтение публичных данных X или Threads через обычный браузер Веры (Chrome или Safari).
 
 Один и тот же файл лежит в скилах x-analyzer и threads-analyzer; площадку задаёт
 обёртка (переменная XT_PLATFORM = x | threads). Вход делает только Вера (`login`).
 Скрипт ничего не публикует, не лайкает и не подписывается. Пароли не видит и не
-хранит: сессия живёт в отдельном профиле Chrome ~/XT-Analyzer/chrome-profile.
+хранит: читает страницы в отдельном окне её браузера, где она уже вошла
+(запасной режим `browser playwright` — отдельный профиль Chrome ~/XT-Analyzer/chrome-profile).
 """
 import argparse, json, os, random, re, statistics, sys, time, urllib.parse
 from datetime import datetime, timezone
@@ -27,6 +28,32 @@ class Stop(Exception):
 
 
 # ---------------- браузер ----------------
+CONFIG = ROOT / "config.json"
+DEFAULT_BROWSER = {"x": "chrome", "threads": "safari"}  # обычный браузер Веры, где она уже вошла
+APPS = {
+    "chrome": dict(app="Google Chrome", tab="active tab of window id wid",
+                   run="tell application \"Google Chrome\" to return execute active tab of window id wid javascript code",
+                   menu="в Chrome: меню «Вид» → «Разработчик» → «Разрешить JavaScript из Apple Events»"),
+    "safari": dict(app="Safari", tab="current tab of window id wid",
+                   run="tell application \"Safari\" to return do JavaScript code in current tab of window id wid",
+                   menu="в Safari: Настройки → Дополнения → «Показывать функции для веб-разработчиков»; "
+                        "затем Настройки → Разработчик → «Разрешить JavaScript из Apple Events»"),
+}
+
+
+def config():
+    try:
+        return json.loads(CONFIG.read_text())
+    except Exception:
+        return {}
+
+
+def browser_kind():
+    """chrome / safari — обычный браузер Веры (её вход); playwright — отдельное окно Chrome со своим профилем."""
+    k = (os.environ.get("XT_BROWSER") or config().get(f"{P}_browser") or DEFAULT_BROWSER[P]).lower()
+    return k if k in ("chrome", "safari", "playwright") else DEFAULT_BROWSER[P]
+
+
 def open_ctx(pw):
     PROFILE.mkdir(parents=True, exist_ok=True)
     try:
@@ -35,28 +62,9 @@ def open_ctx(pw):
             viewport={"width": 1280, "height": 900}, locale="en-US")
     except Exception as e:
         if "ProcessSingleton" in str(e) or "SingletonLock" in str(e):
-            raise Stop("Окно анализатора уже открыто (X и Threads делят одно окно Chrome). "
-                       "Закройте его или дождитесь конца другой команды и запустите ещё раз.")
+            raise Stop("Отдельное окно анализатора уже открыто. Закройте его или дождитесь конца "
+                       "другой команды и запустите ещё раз.")
         raise
-
-
-def browser():
-    from playwright.sync_api import sync_playwright
-    return sync_playwright()
-
-
-def logged_in(ctx):
-    """Вход определяется по куке сессии, а не по адресу страницы."""
-    now = time.time()
-    for c in ctx.cookies(BASE[P]):
-        if c["name"] == AUTH_COOKIE[P] and c.get("value") and (c.get("expires", -1) in (-1, 0) or c["expires"] > now):
-            return True
-    return False
-
-
-def need_login(ctx):
-    if not logged_in(ctx):
-        raise Stop(f"Вход в {P} не выполнен. Вера входит сама в Терминале: {CMD} login")
 
 
 class Net:
@@ -98,21 +106,261 @@ def embedded(page):
     return out
 
 
-def guard(page):
-    u = page.url
+class PlaywrightDriver:
+    """Отдельное окно Chrome со своим профилем ~/XT-Analyzer/chrome-profile (запасной режим)."""
+    def __init__(self):
+        from playwright.sync_api import sync_playwright
+        self.pw = sync_playwright().start()
+        try:
+            self.ctx = open_ctx(self.pw)
+        except Exception:
+            self.pw.stop()
+            raise
+        self.page = self.ctx.pages[0] if self.ctx.pages else self.ctx.new_page()
+        self.net = Net(self.page)
+
+    def goto(self, url):
+        self.net.blobs.clear()
+        self.page.goto(url, wait_until="domcontentloaded")
+        pause(3, 5)
+
+    def scroll(self, dy):
+        self.page.mouse.wheel(0, dy)
+
+    def blobs(self):
+        return self.net.blobs + embedded(self.page)
+
+    def url(self):
+        return self.page.url
+
+    def body(self):
+        try:
+            return self.page.inner_text("body", timeout=3000)[:4000]
+        except Exception:
+            return ""
+
+    def check(self):
+        self.net.check()
+
+    def logged_in(self):
+        now = time.time()
+        for c in self.ctx.cookies(BASE[P]):
+            if c["name"] == AUTH_COOKIE[P] and c.get("value") and (c.get("expires", -1) in (-1, 0) or c["expires"] > now):
+                return True
+        return False
+
+    def wait_closed(self):
+        try:
+            self.page.wait_for_event("close", timeout=0)
+        except Exception:
+            pass
+
+    def close(self):
+        try:
+            self.ctx.close()
+        finally:
+            self.pw.stop()
+
+
+# Перехват ответов сайта внутри вкладки: страница сама подгружает посты при прокрутке,
+# скрипт лишь складывает копии этих ответов в window.__xt, чтобы потом их прочитать.
+HOOK_JS = r"""(function(){if(window.__xtHook)return 'ok';window.__xtHook=1;window.__xt=[];window.__xtStatus=[];
+var keep=function(u,s,t){u=String(u||'');if(!/graphql|\/api\//.test(u))return;window.__xtStatus.push(s);
+if(s==200&&t&&t.length<8e6)window.__xt.push(t);};
+var o=XMLHttpRequest.prototype.open,se=XMLHttpRequest.prototype.send;
+XMLHttpRequest.prototype.open=function(m,u){this.__xtu=u;return o.apply(this,arguments)};
+XMLHttpRequest.prototype.send=function(){var x=this;x.addEventListener('load',function(){try{
+keep(x.__xtu,x.status,(x.responseType===''||x.responseType==='text')?x.responseText:'')}catch(e){}});
+return se.apply(this,arguments)};
+var f=window.fetch;if(f){window.fetch=function(i,init){return f.apply(this,arguments).then(function(r){try{
+var u=(typeof i==='string')?i:(i&&i.url);r.clone().text().then(function(t){keep(u,r.status,t)})}catch(e){}return r})}}
+return 'ok'})()"""
+EMB_JS = r"""(function(){var e=[].map.call(document.querySelectorAll('script[type="application/json"]'),
+function(s){return s.textContent}).filter(function(t){return t&&(t.indexOf('thread_items')>=0||t.indexOf('follower_count')>=0)});
+window.__xtOut=JSON.stringify(e);return String(window.__xtOut.length)})()"""
+NEW_JS = r"""(function(){var k=%d;window.__xtOut=JSON.stringify((window.__xt||[]).slice(k));
+return String(window.__xtOut.length)+' '+String((window.__xt||[]).length)})()"""
+# X — одностраничное приложение: первые посты грузятся сразу после открытия страницы, раньше,
+# чем успевает встать перехват. Поэтому в X перехват ставится на главной, а к профилю или поиску
+# переходим внутри приложения (как при клике по ссылке) — тогда перехват видит все ответы.
+SPA_JS = r"""(function(u){history.pushState({},'',u);window.dispatchEvent(new PopStateEvent('popstate',{state:{}}));
+return location.href})(%s)"""
+CHUNK = 400000
+
+
+def parse_text(t):
+    """Ответ сайта → JSON. Бывает префикс for (;;); и несколько JSON подряд по строкам."""
+    t = t.strip()
+    if t.startswith("for (;;);"):
+        t = t[9:]
+    try:
+        return [json.loads(t)]
+    except Exception:
+        out = []
+        for line in t.splitlines():
+            try:
+                out.append(json.loads(line))
+            except Exception:
+                pass
+        return out
+
+
+class UserBrowserDriver:
+    """Читает страницы в обычном Chrome или Safari Веры, где она уже вошла.
+    Открывает для работы своё окно и трогает только его; вкладки Веры не меняет."""
+
+    def __init__(self, kind):
+        if sys.platform != "darwin":
+            raise Stop("Чтение через обычный браузер работает только на Mac.")
+        self.kind, self.a = kind, APPS[kind]
+        self.WIN = ROOT / f"{kind}_window_{P}"
+        self.wid = None
+        try:
+            wid = int(self.WIN.read_text())
+            if self.osa('on run argv\ntell application "%s" to return (exists window id ((item 1 of argv) as integer)) as text\nend run'
+                        % self.a["app"], str(wid)) == "true":
+                self.wid = wid
+        except (OSError, ValueError):
+            pass
+        if self.wid is None:
+            if kind == "safari":
+                make = 'make new document with properties {URL:"%s"}' % BASE[P]
+            else:
+                make = 'make new window\nset URL of active tab of front window to "%s"' % BASE[P]
+            self.wid = int(self.osa('tell application "%s"\n%s\ndelay 2\nreturn (id of front window) as text\nend tell'
+                                    % (self.a["app"], make)))
+            ROOT.mkdir(parents=True, exist_ok=True)
+            self.WIN.write_text(str(self.wid))
+            print(f"  · открыто отдельное окно {self.a['app']} для анализатора — не закрывайте его во время работы",
+                  file=sys.stderr)
+            time.sleep(4)
+        self.seen, self.captured, self.emb = 0, [], []
+
+    def osa(self, script, *args):
+        import subprocess
+        r = subprocess.run(["osascript", "-e", script, *args], capture_output=True, text=True, timeout=120)
+        if r.returncode != 0:
+            err = r.stderr.strip()
+            if "JavaScript" in err and ("Apple Events" in err or "turned off" in err or "выключ" in err):
+                raise Stop(f"{self.a['app']} нужно один раз разрешить чтение страниц: {self.a['menu']}.")
+            if "-1743" in err or "not allowed" in err.lower() or "not authorized" in err.lower():
+                raise Stop(f"macOS не разрешила управлять {self.a['app']}. Системные настройки → Конфиденциальность "
+                           f"и безопасность → Автоматизация: разрешите Терминалу управлять {self.a['app']}.")
+            if "-1728" in err or "Invalid index" in err or "get window" in err:
+                try:
+                    self.WIN.unlink()
+                except OSError:
+                    pass
+                raise Stop(f"Окно {self.a['app']} анализатора закрыли. Запустите команду ещё раз — оно откроется заново.")
+            if "JavaScript" in err:
+                raise Stop(f"{self.a['app']} не дал выполнить чтение страницы. Проверьте: {self.a['menu']}. Ошибка: {err[:200]}")
+            raise Stop(f"Не удалось обратиться к {self.a['app']}: {err[:300]}")
+        return r.stdout.rstrip("\n")
+
+    def js(self, code):
+        out = self.osa('on run argv\nset wid to (item 1 of argv) as integer\nset code to item 2 of argv\n%s\nend run'
+                       % self.a["run"], str(self.wid), code)
+        return "" if out == "missing value" else out
+
+    def read_out(self, n):
+        parts, i = [], 0
+        while i < n:
+            parts.append(self.js("window.__xtOut.slice(%d,%d)" % (i, i + CHUNK)))
+            i += CHUNK
+        return json.loads("".join(parts) or "[]")
+
+    def wait_ready(self):
+        time.sleep(2)
+        for _ in range(30):
+            if self.js("document.readyState") == "complete":
+                break
+            time.sleep(1)
+
+    def load(self, url):
+        self.osa('on run argv\nset wid to (item 1 of argv) as integer\n'
+                 'tell application "%s" to set URL of %s to (item 2 of argv)\nend run' % (self.a["app"], self.a["tab"]),
+                 str(self.wid), url)
+        self.wait_ready()
+        pause(2, 3)
+        self.js(HOOK_JS)
+
+    def goto(self, url):
+        if P == "x":
+            # перехват должен стоять до первого запроса: главная → переход внутри приложения
+            if self.js("String(!!window.__xtHook && location.host==='x.com')") != "true":
+                self.load(BASE["x"] + "/home")
+            self.seen, self.captured, self.emb = 0, [], []
+            self.js("window.__xt=[];window.__xtStatus=[];void 0")
+            self.js(SPA_JS % json.dumps(url.replace(BASE["x"], "")))
+            time.sleep(1)
+            if self.js("location.href").split("?")[0].rstrip("/") != url.split("?")[0].rstrip("/"):
+                self.load(url)  # приложение не перешло — открываем страницу напрямую
+            pause(3, 5)
+            return
+        self.load(url)
+        self.seen, self.captured, self.emb = 0, [], []
+        for t in self.read_out(int(self.js(EMB_JS) or 0)):
+            self.emb += parse_text(t)
+
+    def scroll(self, dy):
+        self.js("window.scrollBy(0,%d);void 0" % dy)
+
+    def blobs(self):
+        n, total = (int(x) for x in self.js(NEW_JS % self.seen).split())
+        for t in self.read_out(n):
+            self.captured += parse_text(t)
+        self.seen = total
+        return self.captured + self.emb
+
+    def url(self):
+        return self.js("location.href")
+
+    def body(self):
+        return self.js("(document.body&&document.body.innerText||'').slice(0,4000)")
+
+    def check(self):
+        st = self.js("JSON.stringify((window.__xtStatus||[]).slice(-20))")
+        if 429 in json.loads(st or "[]"):
+            raise Stop("Сайт ограничил частоту запросов (429). Остановитесь минимум на 30–60 минут.")
+
+    def logged_in(self):
+        """Куку сессии из обычного браузера не прочитать: смотрим, предлагает ли страница войти."""
+        if P == "x":
+            q = "!!document.querySelector('[data-testid=\"SideNav_AccountSwitcher_Button\"],[data-testid=\"AppTabBar_Profile_Link\"]')"
+        else:
+            q = ("!document.querySelector('a[href*=\"/login\"]')&&"
+                 "!/\\bLog in\\b/.test(((document.body&&document.body.innerText)||'').slice(0,3000))")
+        return self.js("String(%s)" % q) == "true"
+
+    def wait_closed(self):
+        pass
+
+    def close(self):
+        pass
+
+
+def driver():
+    k = browser_kind()
+    return PlaywrightDriver() if k == "playwright" else UserBrowserDriver(k)
+
+
+def need_login(d):
+    if not d.logged_in():
+        raise Stop(f"Вход в {P} не виден. Войдите в {P} в браузере анализатора и проверьте: {CMD} status")
+
+
+def guard(d):
+    u = d.url()
     if any(w in u for w in ("/login", "/i/flow/", "/i/jf/onboarding", "redirect_after_login")):
         raise Stop(f"Сайт отправил на страницу входа: в {P} вход не выполнен или сессия закончилась. "
-                   f"Вера входит сама в Терминале: {CMD} login")
+                   f"Войдите сами ({CMD} login) и повторите.")
     if "/account/access" in u or "/challenge" in u or "/checkpoint" in u:
-        raise Stop(f"Сайт просит подтвердить аккаунт. Вера проходит проверку сама: {CMD} open")
-    try:
-        body = page.inner_text("body", timeout=3000)[:4000].lower()
-    except Exception:
-        body = ""
+        raise Stop(f"Сайт просит подтвердить аккаунт. Пройдите проверку сами ({CMD} open) и повторите позже.")
+    body = d.body().lower()
     for w in ("verify you are human", "are you a robot", "unusual activity", "captcha", "something went wrong. try reloading"):
         if w in body:
-            raise Stop(f"Сайт показал проверку или ошибку («{w}»). Вера может пройти её сама в окне Chrome "
-                       f"({CMD} open); потом подождать и повторить позже. Обходить проверки скилл не будет.")
+            raise Stop(f"Сайт показал проверку или ошибку («{w}»). Пройдите её сами ({CMD} open), "
+                       "подождите и повторите позже. Обходить проверки скилл не будет.")
 
 
 def pause(a=1.8, b=3.6):
@@ -211,15 +459,13 @@ def metric_key(posts):
 
 
 # ---------------- сбор ----------------
-def collect_profile(page, net, handle, n, max_scrolls):
+def collect_profile(d, handle, n, max_scrolls):
     url = f"{BASE[P]}/{handle}" if P == "x" else f"{BASE[P]}/@{handle}"
-    page.goto(url, wait_until="domcontentloaded")
-    pause(3, 5)
-    guard(page)
-    blobs = net.blobs
+    d.goto(url)
+    guard(d)
     stale, last = 0, -1
     for i in range(max_scrolls):
-        posts, _ = parse(blobs + embedded(page))
+        posts, _ = parse(d.blobs())
         own = [p for p in posts.values() if p["author"] == handle]
         if len(own) >= n:
             break
@@ -227,12 +473,12 @@ def collect_profile(page, net, handle, n, max_scrolls):
         if stale >= 5:
             break
         last = len(own)
-        page.mouse.wheel(0, random.randint(2200, 3400))
+        d.scroll(random.randint(2200, 3400))
         pause()
-        net.check()
+        d.check()
         if i % 10 == 9:
             print(f"  …{handle}: собрано {len(own)}", file=sys.stderr)
-    posts, users = parse(blobs + embedded(page))
+    posts, users = parse(d.blobs())
     own = {k: v for k, v in posts.items() if v["author"] == handle}
     return users.get(handle), own
 
@@ -249,53 +495,68 @@ def save(handle, prof, posts):
     return d
 
 
-def wait_closed(page):
-    try:
-        page.wait_for_event("close", timeout=0)
-    except Exception:
-        pass
+def cmd_browser(a):
+    c = config()
+    c[f"{P}_browser"] = a.kind
+    ROOT.mkdir(parents=True, exist_ok=True)
+    CONFIG.write_text(json.dumps(c, ensure_ascii=False, indent=1))
+    where = {"chrome": "обычный Chrome Веры", "safari": "Safari Веры",
+             "playwright": "отдельное окно Chrome (профиль ~/XT-Analyzer/chrome-profile)"}[a.kind]
+    print(f"{P}: теперь читаем через {where}. Проверить: {CMD} status")
 
 
 def cmd_login(a):
-    with browser() as pw:
-        c = open_ctx(pw)
-        p = c.pages[0] if c.pages else c.new_page()
-        p.goto(LOGIN[P])
+    d = driver()
+    try:
+        if isinstance(d, UserBrowserDriver):
+            d.load(LOGIN[P])
+            print(f"В открывшемся окне {d.a['app']} войдите своим логином и паролем (в чат их не пишите). "
+                  f"Потом проверьте: {CMD} status")
+            return
+        d.page.goto(LOGIN[P])
         print("Войдите в открывшемся окне Chrome своим логином и паролем (в чат их не пишите).\n"
               "Когда увидите ленту — просто закройте окно Chrome.")
-        wait_closed(p)
-        try:
-            c.close()
-        except Exception:
-            pass
-    print(f"Окно закрыто. Проверить вход: {CMD} status")
+        d.wait_closed()
+    finally:
+        d.close()
 
 
 def cmd_open(a):
-    """Открыть окно профиля, например чтобы Вера сама прошла проверку."""
-    with browser() as pw:
-        c = open_ctx(pw)
-        p = c.pages[0] if c.pages else c.new_page()
-        p.goto(BASE[P])
+    """Открыть окно анализатора, например чтобы Вера сама прошла проверку."""
+    d = driver()
+    try:
+        if isinstance(d, UserBrowserDriver):
+            d.load(BASE[P])
+            print(f"Окно {d.a['app']} открыто.")
+            return
+        d.page.goto(BASE[P])
         print("Окно открыто. Закройте его, когда закончите.")
-        wait_closed(p)
+        d.wait_closed()
+    finally:
+        d.close()
 
 
 def cmd_status(a):
-    with browser() as pw:
-        c = open_ctx(pw)
-        ok = logged_in(c)
-        if ok:  # кука есть — проверяем, что сайт её принимает
-            p = c.pages[0] if c.pages else c.new_page()
-            p.goto(BASE[P] + ("/home" if P == "x" else "/"), wait_until="domcontentloaded")
-            pause(3, 4)
+    d = driver()
+    try:
+        ok = True
+        if isinstance(d, PlaywrightDriver):
+            ok = d.logged_in()  # нет куки — дальше и проверять нечего
+        if ok:
+            if isinstance(d, UserBrowserDriver):
+                d.load(BASE[P] + ("/home" if P == "x" else "/"))
+                pause(2, 3)
+            else:
+                d.goto(BASE[P] + ("/home" if P == "x" else "/"))
             try:
-                guard(p)
-                ok = logged_in(c)
+                guard(d)
+                ok = d.logged_in()
             except Stop:
                 ok = False
-        c.close()
-    print(f"{P}: {'вход выполнен' if ok else 'НЕТ входа — Вера запускает в Терминале: ' + CMD + ' login'}")
+    finally:
+        d.close()
+    how = {"chrome": "обычный Chrome", "safari": "Safari", "playwright": "отдельное окно Chrome"}[browser_kind()]
+    print(f"{P} ({how}): {'вход выполнен' if ok else 'НЕТ входа — войдите сами: ' + CMD + ' login'}")
     sys.exit(0 if ok else 3)
 
 
@@ -304,53 +565,43 @@ def cmd_scan(a):
     if len(handles) > 10:
         raise Stop("За один заход не больше 10 аккаунтов.")
     n = 10 ** 6 if a.all else a.n
-    with browser() as pw:
-        c = open_ctx(pw)
-        if P == "x":
-            need_login(c)  # Threads показывает часть профиля и без входа
-        page = c.pages[0] if c.pages else c.new_page()
-        net = Net(page)
-        try:
-            for h in handles:
-                for attempt in (1, 2):  # страница иногда не успевает догрузиться с первого раза
-                    net.blobs.clear()
-                    prof, posts = collect_profile(page, net, h, n, a.max_scrolls)
-                    if posts or prof:
-                        break
-                    pause(5, 8)
-                if not posts and not prof:
-                    print(json.dumps(dict(handle=h, posts_collected=0, logged_in=logged_in(c),
-                                          note="Ничего не собрано: профиля нет, он закрыт, нужен вход, "
-                                               "или сайт сменил формат данных. Данные не сохранены."), ensure_ascii=False))
-                    pause(6, 12)
-                    continue
-                d = save(h, prof, posts)
-                first = min((ts(p) for p in posts.values()), default=None)
-                print(json.dumps(dict(handle=h, followers=(prof or {}).get("followers"), created_at=(prof or {}).get("created_at"),
-                                      posts_collected=len(posts), earliest=first.isoformat() if first else None,
-                                      logged_in=logged_in(c), dir=str(d)), ensure_ascii=False))
+    d = driver()
+    try:
+        for h in handles:
+            for attempt in (1, 2):  # страница иногда не успевает догрузиться с первого раза
+                prof, posts = collect_profile(d, h, n, a.max_scrolls)
+                if posts or prof:
+                    break
+                pause(5, 8)
+            if not posts and not prof:
+                print(json.dumps(dict(handle=h, posts_collected=0, logged_in=d.logged_in(),
+                                      note="Ничего не собрано: профиля нет, он закрыт, нужен вход, "
+                                           "или сайт сменил формат данных. Данные не сохранены."), ensure_ascii=False))
                 pause(6, 12)
-        finally:
-            c.close()
+                continue
+            out = save(h, prof, posts)
+            first = min((ts(p) for p in posts.values()), default=None)
+            print(json.dumps(dict(handle=h, followers=(prof or {}).get("followers"), created_at=(prof or {}).get("created_at"),
+                                  posts_collected=len(posts), earliest=first.isoformat() if first else None,
+                                  logged_in=d.logged_in(), dir=str(out)), ensure_ascii=False))
+            pause(6, 12)
+    finally:
+        d.close()
 
 
 def cmd_post(a):
     """Один пост: метрики + первые ответы (ответы — только как аудитория, в агрегате)."""
-    with browser() as pw:
-        c = open_ctx(pw)
-        page = c.pages[0] if c.pages else c.new_page()
-        net = Net(page)
-        try:
-            page.goto(a.url, wait_until="domcontentloaded")
-            pause(3, 5)
-            guard(page)
-            for _ in range(a.scrolls):
-                page.mouse.wheel(0, 2500)
-                pause()
-                net.check()
-            posts, _ = parse(net.blobs + embedded(page))
-        finally:
-            c.close()
+    d = driver()
+    try:
+        d.goto(a.url)
+        guard(d)
+        for _ in range(a.scrolls):
+            d.scroll(2500)
+            pause()
+            d.check()
+        posts, _ = parse(d.blobs())
+    finally:
+        d.close()
     out = ROOT / "posts" / P
     out.mkdir(parents=True, exist_ok=True)
     pid = a.url.split("?")[0].rstrip("/").split("/")[-1]
@@ -367,23 +618,17 @@ def cmd_search(a):
         url = f"{BASE['x']}/search?q={q}&src=typed_query&f={'live' if a.latest else 'top'}"
     else:
         url = f"{BASE['threads']}/search?q={q}&serp_type=default" + ("&filter=recent" if a.latest else "")
-    with browser() as pw:
-        c = open_ctx(pw)
-        if P == "x":
-            need_login(c)  # в Threads поиск и лента открыты и без входа
-        page = c.pages[0] if c.pages else c.new_page()
-        net = Net(page)
-        try:
-            page.goto(url, wait_until="domcontentloaded")
-            pause(3, 5)
-            guard(page)
-            for _ in range(a.scrolls):
-                page.mouse.wheel(0, 3000)
-                pause()
-                net.check()
-            posts, users = parse(net.blobs + embedded(page))
-        finally:
-            c.close()
+    d = driver()
+    try:
+        d.goto(url)
+        guard(d)
+        for _ in range(a.scrolls):
+            d.scroll(3000)
+            pause()
+            d.check()
+        posts, users = parse(d.blobs())
+    finally:
+        d.close()
     key = metric_key(posts.values())
     rows = sorted(posts.values(), key=lambda p: p.get(key) or 0, reverse=True)
     out = ROOT / "search"
@@ -400,8 +645,8 @@ def cmd_search(a):
     res = dict(query=a.query, metric=key, posts_found=len(rows), file=str(f),
                authors=sorted(authors.values(), key=lambda s: s["best"], reverse=True)[:a.top])
     if not rows:
-        res["note"] = ("Постов не собрано. Если в окне Chrome посты были видны — сайт сменил формат данных, "
-                       "нужно поправить разбор в scripts/xt.py; если нет — по запросу пусто.")
+        res["note"] = ("Постов не собрано. Если в окне браузера посты были видны — сайт сменил формат данных, "
+                       "нужно поправить разбор в scripts/xt.py; если нет — по запросу пусто или нужен вход.")
     print(json.dumps(res, ensure_ascii=False, indent=1))
 
 
@@ -591,6 +836,7 @@ def main():
         sys.exit("Запускайте через обёртку скила (xa или tha): она задаёт площадку XT_PLATFORM.")
     ap = argparse.ArgumentParser(prog=Path(CMD).name)
     sp = ap.add_subparsers(dest="cmd", required=True)
+    s = sp.add_parser("browser"); s.add_argument("kind", choices=("chrome", "safari", "playwright")); s.set_defaults(f=cmd_browser)
     sp.add_parser("login").set_defaults(f=cmd_login)
     sp.add_parser("open").set_defaults(f=cmd_open)
     sp.add_parser("status").set_defaults(f=cmd_status)
