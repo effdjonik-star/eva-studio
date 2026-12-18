@@ -496,18 +496,25 @@ def metric_key(posts):
 
 
 # ---------------- сбор ----------------
-def collect_profile(d, handle, n, max_scrolls):
+def collect_profile(d, handle, n, max_scrolls, since=None):
+    """Листает профиль. Причина остановки: n — набрали сколько просили; end — новые посты кончились
+    (долистали до первого поста); since — встретился пост старше даты since; max — кончились прокрутки."""
     url = f"{BASE[P]}/{handle}" if P == "x" else f"{BASE[P]}/@{handle}"
     d.goto(url)
     guard(d)
-    stale, last = 0, -1
+    stale, last, why = 0, -1, "max"
     for i in range(max_scrolls):
         posts, _ = parse(d.blobs())
         own = [p for p in posts.values() if p["author"] == handle]
         if len(own) >= n:
+            why = "n"
+            break
+        if since and own and min(ts(p) for p in own) < since:
+            why = "since"
             break
         stale = stale + 1 if len(own) == last else 0
         if stale >= 5:
+            why = "end"
             break
         last = len(own)
         d.scroll(random.randint(2200, 3400))
@@ -517,7 +524,7 @@ def collect_profile(d, handle, n, max_scrolls):
             print(f"  …{handle}: собрано {len(own)}", file=sys.stderr)
     posts, users = parse(d.blobs())
     own = {k: v for k, v in posts.items() if v["author"] == handle}
-    return users.get(handle), own
+    return users.get(handle), own, why
 
 
 def save(handle, prof, posts):
@@ -602,11 +609,12 @@ def cmd_scan(a):
     if len(handles) > 10:
         raise Stop("За один заход не больше 10 аккаунтов.")
     n = 10 ** 6 if a.all else a.n
+    since = datetime.fromisoformat(a.since).replace(tzinfo=timezone.utc) if a.since else None
     d = driver()
     try:
         for h in handles:
             for attempt in (1, 2):  # страница иногда не успевает догрузиться с первого раза
-                prof, posts = collect_profile(d, h, n, a.max_scrolls)
+                prof, posts, why = collect_profile(d, h, n, a.max_scrolls, since)
                 if posts or prof:
                     break
                 pause(5, 8)
@@ -620,6 +628,9 @@ def cmd_scan(a):
             first = min((ts(p) for p in posts.values()), default=None)
             print(json.dumps(dict(handle=h, followers=(prof or {}).get("followers"), created_at=(prof or {}).get("created_at"),
                                   posts_collected=len(posts), earliest=first.isoformat() if first else None,
+                                  stopped={"n": "набрано --n", "end": "долистал до первого поста",
+                                           "since": "есть посты старше --since", "max": "кончились прокрутки"}[why],
+                                  reached_first_post=why == "end",
                                   logged_in=d.logged_in(), dir=str(out)), ensure_ascii=False))
             pause(6, 12)
     finally:
@@ -882,7 +893,9 @@ def main():
     sp.add_parser("status").set_defaults(f=cmd_status)
     s = sp.add_parser("scan"); s.add_argument("handles", nargs="+")
     s.add_argument("--n", type=int, default=60); s.add_argument("--all", action="store_true", help="листать до первого поста")
-    s.add_argument("--max-scrolls", type=int, default=120); s.set_defaults(f=cmd_scan)
+    s.add_argument("--max-scrolls", type=int, default=120)
+    s.add_argument("--since", help="YYYY-MM-DD: перестать листать, как только встретился пост старше этой даты")
+    s.set_defaults(f=cmd_scan)
     s = sp.add_parser("post"); s.add_argument("url")
     s.add_argument("--scrolls", type=int, default=6); s.set_defaults(f=cmd_post)
     s = sp.add_parser("search"); s.add_argument("query")
