@@ -93,13 +93,15 @@
     const parts = [];
     container.querySelectorAll('[dir="auto"]').forEach(el => {
       if (el.querySelector('[dir="auto"]')) return;
-      if (el.closest('a')) return;
+      if (el.closest('a') || el.closest('time') || el.querySelector('time')) return;
       if (el.closest('[role="button"]')) return;
       if (el.closest('.tai-root')) return;
-      const t = (el.innerText || '').trim();
+      // Служебные строки (время, «Перевести», счётчики) убираем построчно.
+      const t = (el.innerText || '').split('\n').map(x => x.trim()).filter(x => x &&
+        !/^[\d\s.,]+(тыс\.?|k|млн)?$/i.test(x) &&
+        !/^(переведено|перевести|translate|see translation|посмотреть перевод|см\. перевод|ещё|more)$/i.test(x) &&
+        !/^\d+\s*(сек|мин|ч|д|дн|нед|s|m|h|d|w)\.?$/i.test(x)).join('\n');
       if (!t) return;
-      if (/^[\d\s.,]+(тыс\.?|k|млн)?$/i.test(t)) return;
-      if (/^(переведено|translate|посмотреть перевод|см\. перевод|ещё|more)$/i.test(t)) return;
       parts.push(t);
     });
     // Убираем дубли (Threads иногда рендерит одно и то же дважды).
