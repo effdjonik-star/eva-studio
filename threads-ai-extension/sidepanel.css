@@ -72,3 +72,7 @@ input:focus, select:focus, textarea:focus { outline: 2px solid #c9dcff; border-c
 .log-item .meta { color: var(--muted); font-size: 11px; }
 .log-item .txt { margin-top: 4px; }
 .diag { background: #111; color: #9effa8; font-size: 11px; padding: 10px; border-radius: 10px; white-space: pre-wrap; word-break: break-all; max-height: 300px; overflow: auto; }
+
+body.src-feed .filters-only { display: none; }
+body.src-filters .feed-only { display: none; }
+.feed-only, .filters-only { display: flex; flex-direction: column; gap: 6px; }

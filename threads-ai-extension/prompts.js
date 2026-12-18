@@ -50,6 +50,9 @@
     maxAgeHours: 5,
     noMedia: false,
     topicFilter: '',
+    source: 'feed',       // feed — листать ленту и выбирать интересные; filters — по фильтрам
+    everyN: 3,            // в режиме ленты: примерно 1 комментарий на N постов
+    styleMenId: '',       // стиль для постов мужчин ('' — тот же, что основной)
     authorGender: '',     // '' — любые авторы, 'men' — только мужчины, 'women' — только женщины
     doLike: true,
     doComment: true,
@@ -131,6 +134,32 @@
     return { system, user };
   }
 
+  function buildPickPrompt(posts, settings, hint) {
+    const system = [
+      'Ты помогаешь выбрать в ленте Threads посты, под которыми стоит оставить комментарий от лица этого человека:',
+      settings.about || '(описание не задано)',
+      hint ? ('Пожелание пользователя, какие посты интереснее: ' + hint) : '',
+      'Для каждого поста определи:',
+      '- g: пол автора — "m" мужчина, "f" женщина, "u" непонятно/бренд (по нику, имени и тексту: «my wife», «my husband», «as a mom», «I\'m a guy» и т.п.);',
+      '- s: от 0 до 10 — насколько живо и уместно его прокомментировать. Высоко: личные истории, вопросы к аудитории, мнения, юмор, отношения, возраст, свобода, жизнь, увлечения, близкие этому человеку темы, посты, где у комментария будет внимание. Низко (0–3): реклама и продажи, политика, новости, смерть и трагедии, болезни, посты без смысла, ссылки, посты на языке, на котором этот человек не пишет (' + (settings.language || 'русский') + ').',
+      'Ответ — строго JSON без пояснений: {"posts": [{"i": номер, "g": "m|f|u", "s": число}]}.'
+    ].filter(Boolean).join('\n');
+    const user = posts.map((p, i) => '#' + i + ' @' + p.author + ' (❤️' + p.likes + ' 💬' + p.replies + '): ' + (p.text || '').replace(/\s+/g, ' ').slice(0, 400)).join('\n');
+    return { system, user };
+  }
+
+  function parsePick(text, total) {
+    const j = extractJson(text);
+    if (!j || !Array.isArray(j.posts)) return null;
+    const out = [];
+    j.posts.forEach(x => {
+      const i = Number(x.i);
+      if (!Number.isInteger(i) || i < 0 || i >= total) return;
+      out[i] = { g: ['m', 'f'].includes(x.g) ? x.g : 'u', s: Number(x.s) || 0 };
+    });
+    return out;
+  }
+
   function parseKeep(text, total) {
     const j = extractJson(text);
     if (!j || !Array.isArray(j.keep)) return null;
@@ -154,7 +183,7 @@
   const api = {
     DEFAULT_STYLES, DEFAULT_SETTINGS, DEFAULT_TASK,
     styleById, buildCommentPrompt, parseVariants,
-    buildFilterPrompt, parseKeep, buildParseTaskPrompt, extractJson
+    buildFilterPrompt, parseKeep, buildPickPrompt, parsePick, buildParseTaskPrompt, extractJson
   };
   (typeof self !== 'undefined' ? self : window).ThreadsPrompts = api;
 })();

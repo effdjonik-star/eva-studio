@@ -27,19 +27,33 @@
     </div>
 
     <div class="card">
+      <div class="lbl">Откуда брать посты</div>
+      <label class="check"><input type="radio" name="source" value="feed"> Листать ленту и самой выбирать интересные</label>
+      <label class="check"><input type="radio" name="source" value="filters"> Строго по фильтрам ниже</label>
+      <div class="feed-only">
+        <label class="lbl">Комментировать примерно 1 из скольких постов</label>
+        <input id="everyN" type="number" min="1" max="20">
+        <label class="lbl">Пожелание, какие посты интереснее (необязательно)</label>
+        <input id="feedHint" type="text" placeholder="Например: отношения, возраст, свобода, гольф, путешествия">
+      </div>
+    </div>
+
+    <div class="card">
       <label class="lbl">Как писать комментарии (инструкция для нейросети)</label>
       <textarea id="instruction" rows="4"></textarea>
 
       <div class="grid2">
         <div>
-          <label class="lbl">Стиль</label>
+          <label class="lbl">Стиль (женщины / основной)</label>
           <select id="styleId"></select>
         </div>
         <div>
-          <label class="lbl">Сколько веток</label>
-          <input id="count" type="number" min="1" max="100">
+          <label class="lbl">Стиль для мужчин</label>
+          <select id="styleMenId"></select>
         </div>
       </div>
+      <label class="lbl">Сколько комментариев за запуск</label>
+      <input id="count" type="number" min="1" max="100">
     </div>
 
     <div class="card">
@@ -50,6 +64,7 @@
         <div><label class="lbl s">Не старше, ч</label><input id="maxAgeHours" type="number" min="0" step="0.5"></div>
       </div>
       <label class="check"><input type="checkbox" id="noMedia"> Только посты без фото и видео</label>
+      <div class="filters-only">
       <label class="lbl">AI-фильтр по теме (пусто — любые темы)</label>
       <input id="topicFilter" type="text" placeholder="Например: маркетинг, SMM, продвижение, контент">
       <label class="lbl">Автор поста</label>
@@ -58,6 +73,7 @@
         <option value="men">Только мужчины</option>
         <option value="women">Только женщины</option>
       </select>
+      </div>
     </div>
 
     <div class="card">

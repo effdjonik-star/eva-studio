@@ -66,19 +66,29 @@ document.querySelectorAll('.tab').forEach(t => t.addEventListener('click', () =>
 
 // ---------- форма задания ----------
 
-const TASK_NUM = ['count', 'minLikes', 'minReplies', 'maxAgeHours', 'pauseMin', 'pauseMax'];
+const TASK_NUM = ['everyN', 'count', 'minLikes', 'minReplies', 'maxAgeHours', 'pauseMin', 'pauseMax'];
 const TASK_BOOL = ['noMedia', 'doLike', 'doComment'];
 
 function renderStyleSelect() {
   const sel = $('styleId');
   sel.innerHTML = '';
+  const men = $('styleMenId');
+  men.innerHTML = '<option value="">Тот же, что основной</option>';
   state.styles.forEach(s => {
     const o = document.createElement('option');
     o.value = s.id; o.textContent = s.name;
     sel.append(o);
+    men.append(o.cloneNode(true));
   });
   sel.value = state.styles.some(s => s.id === state.task.styleId) ? state.task.styleId : state.styles[0].id;
+  men.value = state.styles.some(s => s.id === state.task.styleMenId) ? state.task.styleMenId : '';
 }
+function applySourceClass() {
+  const src = (document.querySelector('input[name=source]:checked') || {}).value || 'feed';
+  document.body.classList.toggle('src-feed', src === 'feed');
+  document.body.classList.toggle('src-filters', src === 'filters');
+}
+document.querySelectorAll('input[name=source]').forEach(r => r.addEventListener('change', applySourceClass));
 
 function fillTask() {
   const t = state.task;
@@ -88,13 +98,21 @@ function fillTask() {
   $('topicFilter').value = t.topicFilter || '';
   $('authorGender').value = t.authorGender || '';
   document.querySelectorAll('input[name=mode]').forEach(r => { r.checked = r.value === t.mode; });
+  document.querySelectorAll('input[name=source]').forEach(r => { r.checked = r.value === (t.source || 'feed'); });
+  $('feedHint').value = t.feedHint || '';
   renderStyleSelect();
+  applySourceClass();
 }
 
 function readTask() {
   const t = state.task;
   t.instruction = $('instruction').value.trim();
   t.styleId = $('styleId').value;
+  t.styleMenId = $('styleMenId').value;
+  const src = document.querySelector('input[name=source]:checked');
+  t.source = src ? src.value : 'feed';
+  t.feedHint = $('feedHint').value.trim();
+  if (!t.everyN || t.everyN < 1) t.everyN = 3;
   TASK_NUM.forEach(k => { const v = parseFloat($(k).value); t[k] = isNaN(v) ? 0 : v; });
   TASK_BOOL.forEach(k => { t[k] = $(k).checked; });
   t.topicFilter = $('topicFilter').value.trim();
@@ -268,8 +286,8 @@ $('rvRegen').addEventListener('click', () => resolveReview('regen'));
 
 // ---------- программа ----------
 
-async function generate(post, n) {
-  const style = P.styleById(state.styles, state.task.styleId);
+async function generate(post, n, styleId) {
+  const style = P.styleById(state.styles, styleId || state.task.styleId);
   const { system, user } = P.buildCommentPrompt({ settings: state.settings, task: state.task, style, post, variants: n });
   const out = await llm(system, user, 900);
   return P.parseVariants(out);
@@ -288,6 +306,73 @@ async function aiFilter(posts, topic, gender) {
     idx.forEach(k => keep.push(chunk[k]));
   }
   return keep;
+}
+
+// Режим «листать ленту»: берём новые посты порциями, из каждых N выбираем самый интересный.
+async function* feedCandidates(tab, task, settings) {
+  const seen = new Set(await getDoneIds());
+  const n = Math.max(1, Math.round(task.everyN || 3));
+  let empty = 0;
+  while (!state.stop) {
+    setStatus('Листаю ленту…');
+    const scan = await send(tab.id, {
+      cmd: 'scan', need: n * 4, maxScrolls: 6,
+      exclude: [...seen],
+      filters: {
+        minLikes: task.minLikes, minReplies: task.minReplies, maxAgeHours: task.maxAgeHours,
+        noMedia: task.noMedia, myUsername: settings.myUsername
+      }
+    });
+    if (!scan.ok) throw new Error(scan.error);
+    const posts = scan.posts;
+    posts.forEach(p => seen.add(p.id));
+    if (!posts.length) {
+      if (++empty >= 3) { logLine('Новые посты в ленте закончились.'); return; }
+      continue;
+    }
+    empty = 0;
+    setStatus('Выбираю интересные посты из ' + posts.length + '…');
+    const { system, user } = P.buildPickPrompt(posts, settings, task.feedHint);
+    let picks = null;
+    try { picks = P.parsePick(await llm(system, user, 900), posts.length); }
+    catch (e) { if (/ключ|401|403/.test(e.message)) throw e; logLine('Ошибка выбора постов: ' + e.message, 'bad'); }
+    for (let i = 0; i < posts.length; i += n) {
+      let best = -1, bestScore = -1;
+      for (let k = i; k < Math.min(i + n, posts.length); k++) {
+        const sc = picks && picks[k] ? picks[k].s : (k === i ? 5 : 0);
+        if (sc > bestScore) { bestScore = sc; best = k; }
+      }
+      if (best < 0 || bestScore < 5) continue;
+      const g = picks && picks[best] ? picks[best].g : 'u';
+      yield { post: posts[best], gender: g, styleId: g === 'm' && task.styleMenId ? task.styleMenId : task.styleId };
+      if (state.stop) return;
+    }
+  }
+}
+
+async function* filterCandidates(tab, task, settings) {
+  setStatus('Собираю ленту…');
+  const aiFiltering = !!(task.topicFilter || task.authorGender);
+  const need = task.count * (aiFiltering ? (task.topicFilter && task.authorGender ? 8 : 5) : 2) + 3;
+  const scan = await send(tab.id, {
+    cmd: 'scan', need, maxScrolls: 25,
+    exclude: await getDoneIds(),
+    filters: {
+      minLikes: task.minLikes, minReplies: task.minReplies, maxAgeHours: task.maxAgeHours,
+      noMedia: task.noMedia, myUsername: settings.myUsername
+    }
+  });
+  if (!scan.ok) throw new Error(scan.error);
+  const rej = Object.entries(scan.stats.rejected || {}).map(([k, v]) => k + ': ' + v).join(', ');
+  logLine('Просмотрено постов: ' + scan.stats.seen + ', подходят: ' + scan.posts.length + (rej ? ' (отсеяно — ' + rej + ')' : ''));
+  let posts = scan.posts;
+  if (aiFiltering && posts.length && !state.stop) {
+    posts = await aiFilter(posts, task.topicFilter, task.authorGender);
+    logLine('После AI-фильтра' + (task.authorGender === 'men' ? ' (только мужчины)' : task.authorGender === 'women' ? ' (только женщины)' : '') + ': ' + posts.length);
+  }
+  if (!posts.length) throw new Error('Не нашлось подходящих постов. Ослабь фильтры или открой другую ленту (поиск по теме, профиль).');
+  const styleId = task.authorGender === 'men' && task.styleMenId ? task.styleMenId : task.styleId;
+  for (const post of posts) yield { post, gender: task.authorGender === 'men' ? 'm' : 'u', styleId };
 }
 
 async function run() {
@@ -314,35 +399,17 @@ async function run() {
       throw new Error('Дневной лимит комментариев исчерпан (' + settings.dailyLimit + '). Можно поднять в настройках.');
     }
 
-    setStatus('Собираю ленту…');
-    const aiFiltering = !!(task.topicFilter || task.authorGender);
-    const need = task.count * (aiFiltering ? (task.topicFilter && task.authorGender ? 8 : 5) : 2) + 3;
-    const scan = await send(tab.id, {
-      cmd: 'scan', need, maxScrolls: 25,
-      exclude: await getDoneIds(),
-      filters: {
-        minLikes: task.minLikes, minReplies: task.minReplies, maxAgeHours: task.maxAgeHours,
-        noMedia: task.noMedia, myUsername: settings.myUsername
-      }
-    });
-    if (!scan.ok) throw new Error(scan.error);
-    const rej = Object.entries(scan.stats.rejected || {}).map(([k, v]) => k + ': ' + v).join(', ');
-    logLine('Просмотрено постов: ' + scan.stats.seen + ', подходят: ' + scan.posts.length + (rej ? ' (отсеяно — ' + rej + ')' : ''));
-
-    let posts = scan.posts;
-    if (aiFiltering && posts.length && !state.stop) {
-      posts = await aiFilter(posts, task.topicFilter, task.authorGender);
-      logLine('После AI-фильтра' + (task.authorGender === 'men' ? ' (только мужчины)' : task.authorGender === 'women' ? ' (только женщины)' : '') + ': ' + posts.length);
-    }
-    if (!posts.length) throw new Error('Не нашлось подходящих постов. Ослабь фильтры или открой другую ленту (поиск по теме, профиль).');
+    const feedMode = task.source === 'feed';
+    const source = feedMode ? feedCandidates(tab, task, settings) : filterCandidates(tab, task, settings);
 
     let lastAction = 0;
-    for (const post of posts) {
+    for await (const item of source) {
+      const post = item.post;
       if (state.stop || done >= task.count) break;
       const c = await getCounters();
       if (task.doComment && c.comments >= settings.dailyLimit) { logLine('Достигнут дневной лимит комментариев.', 'bad'); break; }
 
-      const short = '@' + post.author + ': ' + post.text.replace(/\s+/g, ' ').slice(0, 60) + '…';
+      const short = (item.gender === 'm' ? '♂ ' : item.gender === 'f' ? '♀ ' : '') + '@' + post.author + ': ' + post.text.replace(/\s+/g, ' ').slice(0, 60) + '…';
       let text = '';
 
       if (task.doComment) {
@@ -350,7 +417,7 @@ async function run() {
         while (!decided && !state.stop) {
           setStatus('Пишу комментарий для ' + short);
           let gen;
-          try { gen = await generate(post, task.mode === 'review' ? 3 : 1); }
+          try { gen = await generate(post, task.mode === 'review' ? 3 : 1, item.styleId); }
           catch (e) { logLine('Ошибка нейросети: ' + e.message, 'bad'); if (/ключ|401|403/.test(e.message)) throw e; break; }
           if (!gen.variants.length) { logLine('Пропуск ' + short + ' — ' + (gen.skip || 'нейросеть не стала писать')); break; }
 
@@ -380,6 +447,7 @@ async function run() {
       // Если пост уже не на экране (лента обновилась) — открываем его страницу.
       let where = await send(tab.id, { cmd: 'read', postId: post.id });
       if (!where.ok) {
+        if (feedMode) { logLine('Пост пропал из ленты, пропускаю: ' + short, 'bad'); continue; }
         setStatus('Открываю пост ' + short);
         await openPostInTab(tab.id, post.url);
       }
