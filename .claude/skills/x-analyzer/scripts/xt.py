@@ -305,6 +305,7 @@ class UserBrowserDriver:
                  'tell application "%s" to set URL of %s to (item 2 of argv)\nend run' % (self.a["app"], self.a["tab"]),
                  str(self.wid), url)
         self.wait_ready()
+        self.front()
         pause(2, 3)
         self.hook()
 
@@ -326,7 +327,15 @@ class UserBrowserDriver:
         for t in self.read_out(int(self.js(EMB_JS) or 0)):
             self.emb += parse_text(t)
 
+    def front(self):
+        """Сайты не подгружают посты в скрытой вкладке: выводим окно анализатора вперёд."""
+        if self.js("document.visibilityState") != "visible":
+            self.osa('on run argv\nset wid to (item 1 of argv) as integer\ntell application "%s"\n'
+                     'set index of window id wid to 1\nactivate\nend tell\nend run' % self.a["app"], str(self.wid))
+            time.sleep(1.5)
+
     def scroll(self, dy):
+        self.front()
         self.js("window.scrollBy(0,%d);void 0" % dy)
 
     def blobs(self):
@@ -438,6 +447,7 @@ def x_parse(blobs):
                     likes=L.get("favorite_count"), reposts=L.get("retweet_count"), replies=L.get("reply_count"),
                     quotes=L.get("quote_count"), bookmarks=L.get("bookmark_count"),
                     is_repost="retweeted_status_result" in L, is_reply=bool(L.get("in_reply_to_status_id_str")),
+                    is_quote=bool(L.get("is_quote_status")),
                     thread_id=L.get("conversation_id_str"),
                     media=kinds, video_s=round(dur, 1) if dur else None,
                     url=f"https://x.com/{author}/status/{d['rest_id']}")
@@ -767,7 +777,7 @@ def feats(p):
     lines = [l for l in t.split("\n") if l.strip()]
     return dict(len=len(t), lines=len(lines), first_line=(lines[0] if lines else "")[:200],
                 question="?" in t, link=bool(URL_RE.search(t)), hashtags=len(re.findall(r"(?<!\w)#\w+", t)),
-                media=bool(p.get("media")), video="video" in (p.get("media") or []), text=t)
+                media=bool(p.get("media")), video="video" in (p.get("media") or []), quote=bool(p.get("is_quote")), text=t)
 
 
 def group(rows):
@@ -778,7 +788,7 @@ def group(rows):
     return dict(n=len(rows), median_len=round(statistics.median(x["len"] for x in f)),
                 median_lines=round(statistics.median(x["lines"] for x in f)),
                 share_question=share("question"), share_media=share("media"), share_video=share("video"),
-                share_link=share("link"), share_hashtags=share("hashtags"))
+                share_link=share("link"), share_hashtags=share("hashtags"), share_quote=share("quote"))
 
 
 def cmd_patterns(a):
